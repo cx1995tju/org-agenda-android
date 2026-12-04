@@ -33,7 +33,27 @@ internal fun repositoryName(url: String): String {
     return match.groupValues[1].lowercase() + "/" + name.lowercase()
 }
 
-data class Snapshot(val url: String, val revision: String, val documents: List<Document>)
+enum class ItemKind {
+    DIRECTORY,
+    FILE,
+    SYMLINK,
+    SUBMODULE,
+}
+
+data class RepoItem(val path: String, val id: String, val kind: ItemKind) {
+    val name
+        get() = path.substringAfterLast('/')
+}
+
+data class Snapshot(
+    val url: String,
+    val revision: String,
+    val documents: List<Document>,
+    val gitDir: java.io.File,
+    val files: Map<String, RepoItem>,
+) {
+    val children by lazy { files.values.groupBy { it.path.substringBeforeLast('/', "") } }
+}
 
 class Repository(context: Context) {
     private val root = context.noBackupFilesDir.resolve("repositories")
@@ -132,19 +152,28 @@ class Repository(context: Context) {
     private fun snapshot(git: Git, url: String, revision: String): Snapshot {
         val repo = git.repository
         val next = linkedMapOf<Pair<String, String>, Document>()
+        val files = linkedMapOf<String, RepoItem>()
         RevWalk(repo).use { revisions ->
             TreeWalk(repo).use { tree ->
                 tree.addTree(revisions.parseCommit(ObjectId.fromString(revision)).tree)
-                tree.isRecursive = true
+                tree.isRecursive = false
                 while (tree.next()) {
                     val path = tree.pathString
-                    if (!(path.endsWith(".org") || path.endsWith(".org_archive"))) continue
+                    val id = tree.getObjectId(0)
+                    val kind =
+                        when (tree.getFileMode(0)) {
+                            FileMode.TREE -> ItemKind.DIRECTORY
+                            FileMode.SYMLINK -> ItemKind.SYMLINK
+                            FileMode.GITLINK -> ItemKind.SUBMODULE
+                            else -> ItemKind.FILE
+                        }
+                    files[path] = RepoItem(path, id.name, kind)
+                    if (tree.isSubtree) tree.enterSubtree()
                     if (
-                        tree.getFileMode(0) !in
-                            listOf(FileMode.REGULAR_FILE, FileMode.EXECUTABLE_FILE)
+                        kind != ItemKind.FILE ||
+                            !(path.endsWith(".org") || path.endsWith(".org_archive"))
                     )
                         continue
-                    val id = tree.getObjectId(0)
                     val key = path to id.name
                     next[key] =
                         cache[key]
@@ -155,6 +184,6 @@ class Repository(context: Context) {
             }
         }
         cache = next
-        return Snapshot(url, revision, next.values.toList())
+        return Snapshot(url, revision, next.values.toList(), repo.directory, files)
     }
 }

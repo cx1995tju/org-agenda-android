@@ -1,0 +1,65 @@
+package dev.orgagenda.core
+
+import java.net.URI
+
+private val plainWeb = Regex("""https?://[^\s<>"\[\]，。；！？]+""", RegexOption.IGNORE_CASE)
+
+fun webUri(target: String): URI? {
+    if (!target.startsWith("https://", true) && !target.startsWith("http://", true)) return null
+    return runCatching { URI(target) }.getOrNull()?.takeIf { !it.rawAuthority.isNullOrBlank() }
+}
+
+internal fun bareWebLink(text: String, start: Int, until: Int): String? {
+    if (start > 0 && text[start - 1].isLetterOrDigit() && text[start - 1].code < 128) return null
+    val match = plainWeb.matchAt(text, start) ?: return null
+    var url = match.value.take(until - start).trimEnd('.', ',', ';', ':', '!', '?', '\'', '）')
+    var excess = url.count { it == ')' } - url.count { it == '(' }
+    while (excess > 0 && url.endsWith(')')) {
+        url = url.dropLast(1)
+        excess--
+    }
+    return url.takeIf { webUri(it) != null }
+}
+
+private val imageExtensions = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "svg")
+
+fun isImagePath(path: String) =
+    path.substringAfterLast('/').substringAfterLast('.', "").lowercase() in imageExtensions
+
+fun imageAddress(sourcePath: String, target: String): String? {
+    val uri = webUri(target)
+    if (uri != null) return target.takeIf { isImagePath(uri.path.orEmpty()) }
+    val path = decoded(if (target.startsWith("file:", true)) target.substringAfter(':') else target)
+    if (!isImagePath(path) || "::" in target) return null
+    return repositoryPath(sourcePath, path)
+}
+
+internal fun repositoryPath(sourcePath: String, path: String): String? {
+    if (
+        path.startsWith('~') ||
+            path.startsWith("//") ||
+            Regex("""^[\w+.-]+:""").containsMatchIn(path)
+    )
+        return null
+    val parts = mutableListOf<String>()
+    if (!path.startsWith('/')) parts.addAll(sourcePath.split('/').dropLast(1))
+    for (part in path.split('/')) when (part) {
+        "",
+        "." -> Unit
+        ".." -> if (parts.isEmpty()) return null else parts.removeAt(parts.lastIndex)
+        else -> parts.add(part)
+    }
+    return parts.joinToString("/")
+}
+
+internal fun namedTargets(raw: String): Map<String, Int> = buildMap {
+    if ("<<" !in raw) return@buildMap
+    val lines = raw.lines()
+    for (block in readerBlocks(lines)) {
+        if (block.literal || block.metadata != null) continue
+        for (n in block.first..block.last) {
+            if ("<<" in lines[n - 1])
+                inlineMarkup(lines[n - 1]).forEach { run -> run.anchor?.let { putIfAbsent(it, n) } }
+        }
+    }
+}

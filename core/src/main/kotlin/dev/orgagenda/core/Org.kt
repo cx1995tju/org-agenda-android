@@ -35,7 +35,9 @@ data class Entry(
     val fileCategory: String = category,
 )
 
-data class Document(val path: String, val raw: String, val entries: List<Entry>)
+data class Document(val path: String, val raw: String, val entries: List<Entry>) {
+    val targets: Map<String, Int> by lazy { namedTargets(raw) }
+}
 
 private val heading = Regex("""^(\*+) +(.*)$""")
 private val directive = Regex("""(?i)^#\+([\w_]+):\s*(.*)$""")

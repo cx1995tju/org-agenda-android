@@ -158,43 +158,115 @@ private fun start(day: LocalDate, span: String) =
 private fun AgendaApp(model: AgendaModel) {
     val snapshot = model.snapshot
     var connection by rememberSaveable { mutableStateOf(false) }
+    val screens = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    if (connection || snapshot == null) {
+        BackHandler(connection && snapshot != null) { connection = false }
+        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+            Connection(model) { connection = false }
+        }
+        return
+    }
+    screens.SaveableStateProvider(snapshot.url) {
+        RepositoryScreen(model, snapshot) { connection = true }
+    }
+}
+
+@Composable
+private fun RepositoryScreen(model: AgendaModel, snapshot: Snapshot, connect: () -> Unit) {
+    var directory by rememberSaveable { mutableStateOf("") }
     var paths by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var lines by rememberSaveable { mutableStateOf(arrayListOf<Int>()) }
+    var fromDrawer by rememberSaveable { mutableStateOf(false) }
+    var session by rememberSaveable { mutableIntStateOf(0) }
+    val readers = key(session) { androidx.compose.runtime.saveable.rememberSaveableStateHolder() }
+    val agenda = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val listState = rememberLazyListState()
-    val saved = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    fun showDrawer() {
+        scope.launch { drawer.open() }
+    }
+    fun closeDrawer() {
+        scope.launch { drawer.close() }
+    }
     fun open(location: Location) {
         paths = ArrayList(paths + location.path)
         lines = ArrayList(lines + location.line)
+        directory = location.path.substringBeforeLast('/', "")
+    }
+    fun resetReaders() {
+        paths = arrayListOf()
+        lines = arrayListOf()
+        session++
+        fromDrawer = false
     }
     fun back() {
-        if (connection) connection = false
-        else if (paths.isNotEmpty()) {
-            saved.removeState("reader-" + paths.size)
-            paths = ArrayList(paths.dropLast(1))
-            lines = ArrayList(lines.dropLast(1))
+        if (drawer.isOpen) {
+            closeDrawer()
+            return
+        }
+        readers.removeState(paths.size)
+        paths = ArrayList(paths.dropLast(1))
+        lines = ArrayList(lines.dropLast(1))
+        if (paths.isNotEmpty()) directory = paths.last().substringBeforeLast('/', "")
+        else if (fromDrawer) {
+            fromDrawer = false
+            showDrawer()
         }
     }
-    BackHandler(connection || paths.isNotEmpty()) { back() }
-    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-        if (connection || snapshot == null) {
-            Connection(model) { connection = false }
-            return@Column
+    BackHandler(drawer.isOpen || paths.isNotEmpty()) { back() }
+    val folder =
+        remember(snapshot, directory) {
+            generateSequence(directory) {
+                    if (it.isEmpty()) null else it.substringBeforeLast('/', "")
+                }
+                .first { it.isEmpty() || snapshot.files[it]?.kind == ItemKind.DIRECTORY }
         }
-        val source = snapshot.documents.firstOrNull { it.path == paths.lastOrNull() }
-        if (source != null) {
-            saved.SaveableStateProvider("reader-" + paths.size) {
-                Source(snapshot.documents, source, lines.last(), ::open, ::back)
+    ModalNavigationDrawer(
+        drawerState = drawer,
+        gesturesEnabled = drawer.isOpen,
+        modifier = Modifier.fillMaxSize().systemBarsPadding().imePadding(),
+        drawerContent = {
+            ModalDrawerSheet(
+                modifier = Modifier.widthIn(max = 408.dp).fillMaxWidth(0.88f),
+                windowInsets = WindowInsets(0),
+            ) {
+                Directory(
+                    snapshot,
+                    folder,
+                    { directory = it },
+                    { path ->
+                        resetReaders()
+                        fromDrawer = true
+                        open(Location(path, 1))
+                        closeDrawer()
+                    },
+                    {
+                        resetReaders()
+                        closeDrawer()
+                    },
+                )
             }
-            return@Column
-        }
-        saved.SaveableStateProvider(snapshot.url) {
-            Browser(
-                snapshot,
-                model,
-                listState,
-                { connection = true },
-                { e -> open(Location(e.path, e.line)) },
-            )
+        },
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            val path = paths.lastOrNull()
+            val file = snapshot.files[path]
+            val source =
+                remember(snapshot, path) { snapshot.documents.firstOrNull { it.path == path } }
+            if (source != null || file != null) {
+                readers.SaveableStateProvider(paths.size) {
+                    if (source != null)
+                        Source(snapshot, source, lines.last(), ::open, ::back, ::showDrawer)
+                    else FilePreview(snapshot, requireNotNull(file), ::back, ::showDrawer)
+                }
+            } else {
+                agenda.SaveableStateProvider("agenda") {
+                    Browser(snapshot, model, listState, connect, ::showDrawer) {
+                        open(Location(it.path, it.line))
+                    }
+                }
+            }
         }
     }
 }
@@ -205,6 +277,7 @@ private fun Browser(
     model: AgendaModel,
     state: LazyListState,
     connect: () -> Unit,
+    browse: () -> Unit,
     open: (Entry) -> Unit,
 ) {
     var today by remember { mutableStateOf(LocalDate.now()) }
@@ -289,19 +362,23 @@ private fun Browser(
         }
     Column(Modifier.padding(horizontal = 12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            RepositoryMenuButton(browse)
             Pick(view, listOf(manageViews) + custom.map { it.name } + views) {
                 if (it == manageViews) manage = true else view = it
             }
             TextButton(onClick = { model.sync(snapshot.url) }, enabled = !model.busy) { Text("刷新") }
-            TextButton(onClick = connect) { Text("仓库") }
             TextButton(onClick = { showFilter = !showFilter }) { Text("过滤") }
         }
-        Text(
-            snapshot.url.substringAfter(':').removeSuffix(".git") +
-                " · " +
-                snapshot.revision.take(8),
-            style = MaterialTheme.typography.labelSmall,
-        )
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text(
+                snapshot.url.substringAfter(':').removeSuffix(".git") +
+                    " · " +
+                    snapshot.revision.take(8),
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.labelSmall,
+            )
+            TextButton(onClick = connect) { Text("连接设置") }
+        }
         if (model.busy) LinearProgressIndicator()
         if (model.message.isNotEmpty())
             Text(model.message, style = MaterialTheme.typography.labelMedium)

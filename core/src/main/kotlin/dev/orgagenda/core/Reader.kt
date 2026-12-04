@@ -7,6 +7,7 @@ data class ReaderBlock(
     val last: Int,
     val metadata: String? = null,
     val literal: Boolean = false,
+    val blockName: String? = null,
 )
 
 data class Location(val path: String, val line: Int)
@@ -18,6 +19,7 @@ private val keyword = Regex("""^\s*#\+[\w-]+:.*""", RegexOption.IGNORE_CASE)
 private val clockLine = Regex("""^\s*CLOCK:\s*\[.*""", RegexOption.IGNORE_CASE)
 private val headingStart = Regex("""^\*+\s.*""")
 private val begin = Regex("""^\s*#\+BEGIN_(\w+)\b.*""", RegexOption.IGNORE_CASE)
+private val dynamicBegin = Regex("""^\s*#\+BEGIN:\s+(\S+).*""", RegexOption.IGNORE_CASE)
 val orgLink = Regex("""\[\[([^]\n]+)](?:\[([^]\n]*)])?]""")
 
 fun readerBlocks(lines: List<String>): List<ReaderBlock> = buildList {
@@ -26,11 +28,33 @@ fun readerBlocks(lines: List<String>): List<ReaderBlock> = buildList {
         val first = i
         val line = lines[i++]
         val block = begin.matchEntire(line)?.groupValues?.get(1)
+        val dynamic = dynamicBegin.matchEntire(line)?.groupValues?.get(1)
         val name = drawer.matchEntire(line)?.groupValues?.get(1)
         var label: String? = null
+        var blockName: String? = null
+        var literal = false
         when {
-            block != null -> {
-                while (i < lines.size && !lines[i++].trim().equals("#+END_" + block, true)) {}
+            block != null || dynamic != null -> {
+                val closing = if (dynamic != null) "#+END:" else "#+END_" + block
+                while (i < lines.size && !lines[i].trim().equals(closing, true)) i++
+                if (i < lines.size) {
+                    i++
+                    val language =
+                        if (block.equals("src", true))
+                            line
+                                .trim()
+                                .drop(("#+BEGIN_" + block).length)
+                                .trim()
+                                .substringBefore(' ')
+                                .takeUnless { it.startsWith(':') }
+                                .orEmpty()
+                        else ""
+                    blockName =
+                        listOf((block ?: requireNotNull(dynamic)).uppercase(), language)
+                            .filter(String::isNotBlank)
+                            .joinToString(" · ")
+                }
+                literal = block?.lowercase() !in setOf("quote", "verse", "center")
             }
             name != null && !name.equals("END", true) -> {
                 var end = i
@@ -57,11 +81,11 @@ fun readerBlocks(lines: List<String>): List<ReaderBlock> = buildList {
                 while (i < lines.size && planning.matches(lines[i])) i++
             }
         }
-        add(ReaderBlock(first + 1, i, label, block != null))
+        add(ReaderBlock(first + 1, i, label, literal, blockName))
     }
 }
 
-private fun decoded(text: String) =
+internal fun decoded(text: String) =
     runCatching { URLDecoder.decode(text.replace("+", "%2B"), "UTF-8") }.getOrDefault(text)
 
 private fun documentProperty(doc: Document, key: String, value: String): Int? {
@@ -96,16 +120,18 @@ fun resolveOrgLink(docs: List<Document>, source: Document, target: String): Loca
     val doc =
         if (path.isEmpty()) source
         else {
-            if (path.startsWith('~') || Regex("""^\w+:""").containsMatchIn(path)) return null
-            val parts = mutableListOf<String>()
-            if (!path.startsWith('/')) parts.addAll(source.path.split('/').dropLast(1))
-            for (part in path.split('/')) when (part) {
-                "",
-                "." -> Unit
-                ".." -> if (parts.isEmpty()) return null else parts.removeAt(parts.lastIndex)
-                else -> parts.add(part)
+            if (!fileLink && "::" !in spec) {
+                source.targets[path.removeSurrounding("<<", ">>")]?.let {
+                    return Location(source.path, it)
+                }
+                source.entries
+                    .firstOrNull { it.level > 0 && it.title == spec }
+                    ?.let {
+                        return Location(source.path, it.line)
+                    }
             }
-            docs.firstOrNull { it.path == parts.joinToString("/") } ?: return null
+            val resolved = repositoryPath(source.path, path) ?: return null
+            docs.firstOrNull { it.path == resolved } ?: return null
         }
     val line =
         when {
@@ -117,6 +143,8 @@ fun resolveOrgLink(docs: List<Document>, source: Document, target: String): Loca
                     ?.line
             anchor.toIntOrNull() != null ->
                 anchor.toInt().takeIf { it in 1..doc.raw.lineSequence().count() }
+            anchor.removeSurrounding("<<", ">>") in doc.targets ->
+                doc.targets[anchor.removeSurrounding("<<", ">>")]
             else ->
                 doc.raw
                     .lineSequence()

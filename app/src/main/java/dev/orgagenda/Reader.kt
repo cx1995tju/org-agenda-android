@@ -4,165 +4,310 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.provider.CalendarContract
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.orgagenda.core.*
 import java.time.ZoneId
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun Source(
-    documents: List<Document>,
+    snapshot: Snapshot,
     doc: Document,
     line: Int,
     open: (Location) -> Unit,
     back: () -> Unit,
+    browse: () -> Unit,
 ) {
     val context = LocalContext.current
     val lines = remember(doc) { doc.raw.lines() }
     val blocks = remember(doc) { readerBlocks(lines) }
+    val lists = remember(doc) { readerLists(lines, blocks) }
     val headings = remember(doc) { doc.entries.filter { it.level > 0 }.associateBy { it.line } }
+    val byLine =
+        remember(blocks) {
+            Array(lines.size) { blocks.first() }
+                .apply { for (b in blocks) for (n in b.first..b.last) this[n - 1] = b }
+        }
     var expanded by rememberSaveable {
+        val block = byLine[line.coerceIn(1, lines.size) - 1]
         mutableStateOf(
             arrayListOf<Int>().apply {
-                blocks
-                    .find { it.metadata != null && line > it.first && line <= it.last }
-                    ?.let { add(it.first) }
+                if ((block.metadata != null || block.blockName != null) && line > block.first)
+                    add(block.first)
             }
         )
     }
+    var collapsedLists by rememberSaveable { mutableStateOf(arrayListOf<Int>()) }
     val visible =
-        remember(blocks, expanded) {
-            buildList {
-                for (block in blocks) {
-                    add(block.first)
-                    if (block.metadata == null || block.first in expanded)
-                        addAll(block.first + 1..block.last)
-                }
-            }
+        remember(blocks, lists, expanded, collapsedLists) {
+            visibleReaderLines(blocks, lists, expanded.toSet(), collapsedLists.toSet())
         }
-    val byLine =
-        remember(blocks) { blocks.flatMap { b -> (b.first..b.last).map { it to b } }.toMap() }
-    val state = rememberLazyListState(visible.indexOf(line).coerceAtLeast(0))
+    val state = rememberLazyListState(visible.indexOfLast { it <= line }.coerceAtLeast(0))
+    val scope = rememberCoroutineScope()
+    var focusLine by rememberSaveable { mutableIntStateOf(line) }
+    val prefs = remember { context.getSharedPreferences("reader", 0) }
+    var fontSize by remember { mutableIntStateOf(prefs.getInt("fontSize", 16)) }
+    var fontMenu by remember { mutableStateOf(false) }
+    var outline by rememberSaveable { mutableStateOf(false) }
+    val scale = fontSize / 16f
+    fun follow(target: String) {
+        if (webUri(target) != null) {
+            openWeb(context, target)
+            return
+        }
+        val image = imageAddress(doc.path, target)
+        if (image != null && snapshot.files[image]?.kind == ItemKind.FILE) {
+            open(Location(image, 1))
+            return
+        }
+        val to = resolveOrgLink(snapshot.documents, doc, target)
+        if (to != null) open(to)
+        else Toast.makeText(context, "仓库中找不到链接目标或暂不支持该链接", Toast.LENGTH_SHORT).show()
+    }
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
     ) {
+        RepositoryMenuButton(browse)
         TextButton(onClick = back) { Text("返回") }
         Text(
             doc.path,
-            Modifier.weight(1f).padding(8.dp),
+            Modifier.weight(1f),
             style = MaterialTheme.typography.labelLarge,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
+        TextButton(onClick = { outline = true }, enabled = headings.isNotEmpty()) { Text("目录") }
+        Box {
+            TextButton(onClick = { fontMenu = true }) { Text("字号") }
+            DropdownMenu(fontMenu, { fontMenu = false }) {
+                for (size in listOf(14, 16, 18, 20, 22, 24, 28)) DropdownMenuItem(
+                    text = { Text(size.toString() + " sp" + if (size == fontSize) " ✓" else "") },
+                    onClick = {
+                        fontSize = size
+                        prefs.edit().putInt("fontSize", size).apply()
+                        fontMenu = false
+                    },
+                )
+            }
+        }
     }
+    if (outline) {
+        val current = visible.getOrNull(state.firstVisibleItemIndex) ?: line
+        DocumentOutline(headings.values.toList(), current, { outline = false }) { entry ->
+            outline = false
+            focusLine = entry.line
+            val index = visible.binarySearch(entry.line)
+            if (index >= 0) scope.launch { state.scrollToItem(index) }
+        }
+    }
+    val tables = remember(doc) { readerTables(lines, blocks) }
+    val tableStyle = MaterialTheme.typography.bodyMedium.scaled(scale)
+    val displays = tables.map { tableDisplay(it, tableStyle, ::follow) }
+    val tableIndex =
+        remember(tables) {
+            buildMap {
+                tables.forEachIndexed { i, t -> t.rows.indices.forEach { put(t.first + it, i) } }
+            }
+        }
     HorizontalDivider()
     LazyColumn(state = state, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         items(visible, key = { it }) { number ->
-            val block = byLine.getValue(number)
-            val meta = block.metadata
+            val block = byLine[number - 1]
+            val group = lists.groups[number]
+            val bullet = lists.bullets[number]
             val heading = headings[number]
-            Column(Modifier.fillMaxWidth()) {
-                if (number == block.first && meta != null) {
-                    val isOpen = number in expanded
-                    Text(
-                        (if (isOpen) "▾ " else "▸ ") +
-                            meta +
-                            " · " +
-                            (block.last - block.first + 1) +
-                            " 行",
-                        Modifier.fillMaxWidth()
-                            .clickable {
-                                expanded =
-                                    ArrayList(expanded).apply {
-                                        if (isOpen) remove(element = number) else add(number)
-                                    }
-                            }
-                            .padding(vertical = 8.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            val continuation = lists.continuationDepth[number]
+            val depth = bullet?.depth ?: continuation?.minus(1) ?: 0
+            val indent = depth.coerceAtMost(5) * 12 + if (continuation != null) 24 else 0
+            Column(Modifier.fillMaxWidth().padding(start = indent.dp)) {
+                if (group != null) {
+                    FoldButton("列表 · " + group.count + " 项", number !in collapsedLists, scale) {
+                        collapsedLists = collapsedLists.toggled(number)
+                    }
                 }
-                if (meta == null || block.first in expanded) {
+                val fold = block.metadata ?: block.blockName
+                if (number == block.first && fold != null) {
+                    FoldButton(
+                        fold + " · " + (block.last - block.first + 1) + " 行",
+                        number in expanded,
+                        scale,
+                    ) {
+                        expanded = expanded.toggled(number)
+                    }
+                }
+                val show =
+                    number !in collapsedLists &&
+                        (fold == null || block.first in expanded) &&
+                        !(block.blockName != null && number == block.first)
+                if (show) {
                     val raw = lines[number - 1]
-                    val content = if (heading == null) raw else raw.trimStart('*').trimStart()
+                    val content =
+                        when {
+                            heading != null -> raw.trimStart('*').trimStart()
+                            bullet != null -> bullet.body
+                            continuation != null && fold == null && !block.literal ->
+                                raw.trimStart()
+                            else -> raw
+                        }
                     val style =
                         when {
-                            heading != null && heading.level == 1 ->
-                                MaterialTheme.typography.titleLarge
+                            heading?.level == 1 -> MaterialTheme.typography.titleLarge
                             heading != null -> MaterialTheme.typography.titleMedium
-                            meta != null || block.literal ->
+                            block.metadata != null || block.literal ->
                                 MaterialTheme.typography.bodySmall.copy(
                                     fontFamily = FontFamily.Monospace
                                 )
                             else -> MaterialTheme.typography.bodyLarge
-                        }
-                    if (content.isBlank()) Spacer(Modifier.height(10.dp))
-                    else {
-                        val linkStyle =
-                            TextLinkStyles(
-                                SpanStyle(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    textDecoration = TextDecoration.Underline,
-                                )
-                            )
-                        val annotated = buildAnnotatedString {
-                            var pos = 0
-                            if (!block.literal)
-                                for (link in orgLink.findAll(content)) {
-                                    append(content.substring(pos, link.range.first))
-                                    val target = link.groupValues[1]
-                                    withLink(
-                                        LinkAnnotation.Clickable(target, linkStyle) {
-                                            val to = resolveOrgLink(documents, doc, target)
-                                            if (to != null) open(to)
-                                            else
-                                                Toast.makeText(
-                                                        context,
-                                                        "仓库中找不到链接目标或暂不支持该链接",
-                                                        Toast.LENGTH_SHORT,
-                                                    )
-                                                    .show()
-                                        }
-                                    ) {
-                                        append(link.groupValues[2].ifEmpty { target })
-                                    }
-                                    pos = link.range.last + 1
-                                }
-                            append(content.substring(pos))
-                        }
-                        SelectionContainer {
+                        }.scaled(scale)
+                    val literal = block.literal || block.metadata != null
+                    val table = tableIndex[number]
+                    if (table != null) {
+                        OrgTableRow(
+                            displays[table],
+                            number - tables[table].first,
+                            tableStyle,
+                            number == focusLine,
+                        )
+                    } else if (bullet != null) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                             Text(
-                                annotated,
-                                Modifier.padding(
-                                    top = if (heading == null) 1.dp else 12.dp,
-                                    bottom = 2.dp,
-                                ),
+                                bullet.prefix,
+                                Modifier.widthIn(min = 24.dp).padding(end = 6.dp),
                                 style = style,
-                                color =
-                                    if (number == line && heading != null)
-                                        MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurface,
+                                color = MaterialTheme.colorScheme.primary,
                             )
+                            Column(Modifier.weight(1f)) {
+                                bullet.term?.let {
+                                    ReadingText(
+                                        it,
+                                        style.copy(fontWeight = FontWeight.SemiBold),
+                                        snapshot = snapshot,
+                                        sourcePath = doc.path,
+                                        onLink = ::follow,
+                                    )
+                                }
+                                if (content.isNotEmpty())
+                                    ReadingText(
+                                        content,
+                                        style,
+                                        snapshot = snapshot,
+                                        sourcePath = doc.path,
+                                        onLink = ::follow,
+                                    )
+                            }
                         }
+                    } else if (content.isBlank()) Spacer(Modifier.height(10.dp))
+                    else {
+                        val format =
+                            if (block.literal)
+                                Modifier.fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .padding(horizontal = 8.dp)
+                            else Modifier
+                        ReadingText(
+                            content,
+                            style,
+                            format.padding(
+                                top = if (heading == null) 1.dp else 12.dp,
+                                bottom = 2.dp,
+                            ),
+                            literal = literal,
+                            color =
+                                if (number == focusLine) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface,
+                            snapshot = snapshot,
+                            sourcePath = doc.path,
+                            onLink = ::follow,
+                        )
                     }
                     if (heading != null) CalendarAction(heading)
                 }
+            }
+        }
+    }
+}
+
+private fun ArrayList<Int>.toggled(line: Int) =
+    ArrayList(this).apply { if (line in this) remove(element = line) else add(line) }
+
+private fun TextStyle.scaled(factor: Float) =
+    copy(fontSize = fontSize * factor, lineHeight = lineHeight * factor)
+
+@Composable
+private fun FoldButton(label: String, expanded: Boolean, scale: Float, toggle: () -> Unit) {
+    Text(
+        (if (expanded) "▾ " else "▸ ") + label,
+        Modifier.fillMaxWidth()
+            .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
+            .clickable(role = Role.Button, onClick = toggle)
+            .padding(vertical = 8.dp),
+        style = MaterialTheme.typography.labelMedium.scaled(scale),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DocumentOutline(
+    headings: List<Entry>,
+    current: Int,
+    close: () -> Unit,
+    jump: (Entry) -> Unit,
+) {
+    val active = headings.indexOfLast { it.line <= current }.coerceAtLeast(0)
+    ModalBottomSheet(
+        onDismissRequest = close,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Text(
+            "目录",
+            Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.titleLarge,
+        )
+        val list = rememberLazyListState(active)
+        LazyColumn(
+            Modifier.fillMaxWidth().weight(1f, fill = false),
+            state = list,
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            itemsIndexed(headings, key = { _, e -> e.line }) { i, e ->
+                val title = remember(e.title) { inlineMarkup(e.title).joinToString("") { it.text } }
+                Text(
+                    title.ifBlank { "第 " + e.line + " 行" },
+                    Modifier.fillMaxWidth()
+                        .clickable { jump(e) }
+                        .padding(
+                            start = (20 + 12 * (e.level - 1).coerceIn(0, 6)).dp,
+                            end = 16.dp,
+                            top = 10.dp,
+                            bottom = 10.dp,
+                        ),
+                    color =
+                        if (i == active) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface,
+                    style =
+                        if (e.level == 1) MaterialTheme.typography.titleMedium
+                        else MaterialTheme.typography.bodyMedium,
+                )
             }
         }
     }
