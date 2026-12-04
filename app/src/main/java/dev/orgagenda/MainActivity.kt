@@ -1,0 +1,442 @@
+package dev.orgagenda
+
+import android.app.Application
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.orgagenda.core.*
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.temporal.TemporalAdjusters
+import kotlinx.coroutines.*
+
+class AgendaModel(application: Application) : AndroidViewModel(application) {
+    private val repo = Repository(application)
+    var snapshot by mutableStateOf<Snapshot?>(null)
+        private set
+
+    var busy by mutableStateOf(false)
+        private set
+
+    var message by mutableStateOf("")
+    var key by mutableStateOf("")
+        private set
+
+    init {
+        run { snapshot = withContext(Dispatchers.IO) { repo.restore() } }
+    }
+
+    private fun run(work: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        message = ""
+        viewModelScope.launch {
+            try {
+                work()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = e.localizedMessage ?: "操作失败"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun keyFor(url: String) = run { key = withContext(Dispatchers.IO) { repo.publicKey(url) } }
+
+    fun clearKey() {
+        key = ""
+    }
+
+    fun sync(url: String) = run {
+        snapshot = withContext(Dispatchers.IO) { repo.refresh(url) }
+        message = "已更新"
+    }
+}
+
+class MainActivity : ComponentActivity() {
+    private val model: AgendaModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MaterialTheme { Surface { AgendaApp(model) } } }
+    }
+}
+
+@Composable
+private fun Pick(selected: String, choices: List<String>, change: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { expanded = true }) { Text(selected + " ▾") }
+        DropdownMenu(expanded, { expanded = false }) {
+            choices.forEach {
+                DropdownMenuItem(
+                    text = { Text(it) },
+                    onClick = {
+                        expanded = false
+                        change(it)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Connection(model: AgendaModel, exit: () -> Unit) {
+    var url by rememberSaveable { mutableStateOf(model.snapshot?.url.orEmpty()) }
+    val clipboard = LocalClipboardManager.current
+    Column(
+        Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("连接 GitHub 仓库", style = MaterialTheme.typography.headlineSmall)
+        OutlinedTextField(
+            url,
+            {
+                url = it
+                model.clearKey()
+            },
+            enabled = !model.busy,
+            label = { Text("SSH 地址") },
+            placeholder = { Text("git@github.com:owner/repo.git") },
+            singleLine = true,
+        )
+        Button(onClick = { model.keyFor(url) }, enabled = !model.busy && url.isNotBlank()) {
+            Text("显示部署公钥")
+        }
+        if (model.key.isNotEmpty()) {
+            Text("在仓库 Settings → Deploy keys 添加此公钥，保留只读权限。")
+            SelectionContainer { Text(model.key, style = MaterialTheme.typography.bodySmall) }
+            TextButton(onClick = { clipboard.setText(AnnotatedString(model.key)) }) { Text("复制公钥") }
+        }
+        Button(onClick = { model.sync(url) }, enabled = !model.busy && url.isNotBlank()) {
+            Text("拉取仓库")
+        }
+        if (model.snapshot != null) TextButton(onClick = exit) { Text("查看 Agenda") }
+        if (model.busy) LinearProgressIndicator()
+        if (model.message.isNotBlank()) Text(model.message)
+    }
+}
+
+private fun shift(from: LocalDate, span: String, direction: Long, days: Int) =
+    when (span) {
+        "周" -> from.plusWeeks(direction)
+        "月" -> from.plusMonths(direction)
+        "年" -> from.plusYears(direction)
+        "自定" -> from.plusDays(days * direction)
+        else -> from.plusDays(direction)
+    }
+
+private fun start(day: LocalDate, span: String) =
+    when (span) {
+        "周" -> day.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        "月" -> day.withDayOfMonth(1)
+        "年" -> day.withDayOfYear(1)
+        else -> day
+    }
+
+@Composable
+private fun AgendaApp(model: AgendaModel) {
+    val snapshot = model.snapshot
+    var connection by rememberSaveable { mutableStateOf(false) }
+    var path by rememberSaveable { mutableStateOf("") }
+    var line by rememberSaveable { mutableIntStateOf(1) }
+    val listState = rememberLazyListState()
+    val saved = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    BackHandler(connection || path.isNotEmpty()) {
+        connection = false
+        path = ""
+    }
+    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+        if (connection || snapshot == null) {
+            Connection(model) { connection = false }
+            return@Column
+        }
+        val source = snapshot.documents.firstOrNull { it.path == path }
+        if (source != null) {
+            Source(source, line) { path = "" }
+            return@Column
+        }
+        saved.SaveableStateProvider(snapshot.url) {
+            Browser(
+                snapshot,
+                model,
+                listState,
+                { connection = true },
+                { e ->
+                    path = e.path
+                    line = e.line
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun Source(doc: Document, line: Int, back: () -> Unit) {
+    Row(Modifier.padding(8.dp)) {
+        TextButton(onClick = back) { Text("返回") }
+        Text(doc.path + " · " + line, Modifier.padding(12.dp))
+    }
+    val lines = remember(doc) { doc.raw.lines() }
+    val state = rememberLazyListState((line - 1).coerceIn(lines.indices))
+    LazyColumn(state = state, contentPadding = PaddingValues(12.dp)) {
+        itemsIndexed(lines) { i, value ->
+            SelectionContainer {
+                Text(
+                    value.ifEmpty { " " },
+                    color =
+                        if (i + 1 == line) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Browser(
+    snapshot: Snapshot,
+    model: AgendaModel,
+    state: LazyListState,
+    connect: () -> Unit,
+    open: (Entry) -> Unit,
+) {
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            today = LocalDate.now()
+            delay(15000)
+        }
+    }
+    var view by rememberSaveable { mutableStateOf("Agenda") }
+    var span by rememberSaveable { mutableStateOf("周") }
+    var offset by rememberSaveable { mutableStateOf("") }
+    var number by rememberSaveable { mutableStateOf("7") }
+    val days = number.toIntOrNull()?.coerceIn(1, 366) ?: 7
+    val from = offset.takeIf(String::isNotEmpty)?.let(LocalDate::parse) ?: start(today, span)
+    val until = shift(from, span, 1, days)
+    var jump by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf("") }
+    var appliedFilter by rememberSaveable { mutableStateOf("") }
+    var filterError by remember { mutableStateOf("") }
+    var showFilter by rememberSaveable { mutableStateOf(false) }
+    val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("views", 0)
+    var blocks by remember {
+        mutableStateOf(
+            prefs.getString("blocks", "Agenda,NEXT,WAITING").orEmpty().split(',').toSet()
+        )
+    }
+    var chooseBlocks by remember { mutableStateOf(false) }
+    val entries = remember(snapshot) { snapshot.documents.flatMap { it.entries } }
+    val names = remember(entries) { entries.flatMap { it.tags + it.category }.toSet() }
+    val result by
+        produceState<Result<List<Section>>?>(
+            null,
+            snapshot,
+            view,
+            query,
+            appliedFilter,
+            span,
+            from,
+            until,
+            today,
+            blocks,
+        ) {
+            value = null
+            value =
+                withContext(Dispatchers.Default) {
+                    runCatching {
+                        val keep = compileQuery(appliedFilter, true, names, today)
+                        val matching = entries.filter(keep)
+                        fun sections(v: String): List<Section> =
+                            when (v) {
+                                "Agenda" ->
+                                    calendar(
+                                        matching,
+                                        from,
+                                        until,
+                                        today,
+                                        span == "月" || span == "年",
+                                    )
+                                "工时报表" -> clockSections(matching, from, until)
+                                else -> listOf(Section(v, listing(matching, v, query, today)))
+                            }
+                        if (view == "组合视图") views.filter { it in blocks }.flatMap(::sections)
+                        else sections(view)
+                    }
+                }
+        }
+    Column(Modifier.padding(horizontal = 12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Pick(view, views) { view = it }
+            TextButton(onClick = { model.sync(snapshot.url) }, enabled = !model.busy) { Text("刷新") }
+            TextButton(onClick = connect) { Text("仓库") }
+            TextButton(onClick = { showFilter = !showFilter }) { Text("过滤") }
+        }
+        Text(
+            snapshot.url.substringAfter(':').removeSuffix(".git") +
+                " · " +
+                snapshot.revision.take(8),
+            style = MaterialTheme.typography.labelSmall,
+        )
+        if (model.busy) LinearProgressIndicator()
+        if (model.message.isNotEmpty())
+            Text(model.message, style = MaterialTheme.typography.labelMedium)
+        if (showFilter || filter.isNotBlank())
+            OutlinedTextField(
+                filter,
+                { input ->
+                    filter = input
+                    val error =
+                        runCatching { compileQuery(input, true, names, today) }.exceptionOrNull()
+                    filterError = error?.localizedMessage.orEmpty()
+                    if (error == null) appliedFilter = input
+                },
+                label = { Text("结果过滤") },
+                isError = filterError.isNotBlank(),
+                singleLine = true,
+            )
+        if (filterError.isNotBlank()) Text(filterError, style = MaterialTheme.typography.labelSmall)
+        if (view in listOf("关键词搜索", "标签／属性／状态"))
+            OutlinedTextField(query, { query = it }, label = { Text(view) }, singleLine = true)
+        if (view == "组合视图") TextButton(onClick = { chooseBlocks = true }) { Text("选择视图区块") }
+        if (view in listOf("Agenda", "工时报表", "组合视图")) {
+            Row {
+                Pick(span, listOf("日", "周", "月", "年", "自定")) {
+                    span = it
+                    offset = start(from, it).toString()
+                }
+                TextButton(onClick = { offset = shift(from, span, -1, days).toString() }) {
+                    Text("上一页")
+                }
+                TextButton(onClick = { offset = "" }) { Text("今天") }
+                TextButton(onClick = { offset = until.toString() }) { Text("下一页") }
+            }
+            if (span == "自定")
+                OutlinedTextField(
+                    number,
+                    { number = it.filter(Char::isDigit).take(3) },
+                    label = { Text("天数（1–366）") },
+                    singleLine = true,
+                )
+            TextButton(onClick = { jump = true }) {
+                Text(from.toString() + " 至 " + until.minusDays(1))
+            }
+        }
+    }
+    if (jump) {
+        var date by remember { mutableStateOf(from.toString()) }
+        val target = runCatching { LocalDate.parse(date) }.getOrNull()
+        AlertDialog(
+            onDismissRequest = { jump = false },
+            title = { Text("跳到日期") },
+            text = {
+                OutlinedTextField(
+                    date,
+                    { date = it },
+                    label = { Text("YYYY-MM-DD") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        offset = target.toString()
+                        jump = false
+                    },
+                    enabled = target != null,
+                ) {
+                    Text("前往")
+                }
+            },
+        )
+    }
+    if (chooseBlocks)
+        AlertDialog(
+            onDismissRequest = { chooseBlocks = false },
+            title = { Text("组合视图") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    views
+                        .filterNot { it in listOf("组合视图", "关键词搜索", "标签／属性／状态") }
+                        .forEach { name ->
+                            Row {
+                                Checkbox(
+                                    name in blocks,
+                                    { checked ->
+                                        blocks = if (checked) blocks + name else blocks - name
+                                        prefs
+                                            .edit()
+                                            .putString("blocks", blocks.joinToString(","))
+                                            .apply()
+                                    },
+                                )
+                                Text(name, Modifier.padding(12.dp))
+                            }
+                        }
+                }
+            },
+            confirmButton = { TextButton(onClick = { chooseBlocks = false }) { Text("完成") } },
+        )
+    val sections = result?.getOrNull().orEmpty()
+    if (result == null) LinearProgressIndicator()
+    result?.exceptionOrNull()?.let { Text(it.localizedMessage ?: "表达式有误", Modifier.padding(12.dp)) }
+    if (result?.isSuccess == true && sections.all { it.rows.isEmpty() })
+        Text("没有匹配条目", Modifier.padding(12.dp))
+    LazyColumn(state = state, contentPadding = PaddingValues(12.dp)) {
+        sections.forEach { section ->
+            item {
+                Text(
+                    section.name,
+                    Modifier.padding(vertical = 8.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+            items(section.rows) { row ->
+                val e = row.entry
+                Column(Modifier.fillMaxWidth().clickable { open(e) }.padding(vertical = 8.dp)) {
+                    Text(
+                        listOf(
+                                if (e.level == 0) "[FILE]" else e.state,
+                                e.priority
+                                    .takeIf(String::isNotEmpty)
+                                    ?.let { "[#" + it + "]" }
+                                    .orEmpty(),
+                                e.title,
+                            )
+                            .filter(String::isNotBlank)
+                            .joinToString(" ")
+                    )
+                    Text(
+                        (listOf(row.label, e.category) + e.tags.map { "#" + it })
+                            .filter(String::isNotBlank)
+                            .joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                HorizontalDivider()
+            }
+        }
+    }
+}

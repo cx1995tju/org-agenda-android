@@ -1,0 +1,29 @@
+#+TITLE: Work notebook
+#+CATEGORY: Work
+#+FILETAGS: :project:internal:
+#+NOINHERIT: internal
+
+* NEXT [#A] Send review :urgent:
+SCHEDULED: <2026-12-02 Wed> DEADLINE: <2026-12-04 Fri>
+:PROPERTIES:
+:EFFORT: 3
+:END:
+Contains the proposal.
+* ACTIVE Read design
+* WAITING External review
+DEADLINE: <2026-12-03 Thu>
+* Workshop <2026-12-03 Thu 09:00>--<2026-12-05 Sat>
+* WATCH Standup <2026-11-26 Thu 08:00 +1w>
+* SOMEDAY Private idea
+:PROPERTIES:
+:DISABLE_TAG_FILTER: project
+:END:
+* DONE Archive summary
+:PROPERTIES:
+:CATEGORY: daily-notes
+:END:
+* Old :ARCHIVE:
+** TODO Former work
+* Meeting log
+CLOCK: [2026-12-03 Thu 09:00]--[2026-12-03 Thu 10:15]
+* CANCELLED Dropped investigation :warning:
