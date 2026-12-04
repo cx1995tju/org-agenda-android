@@ -14,6 +14,8 @@ data class Stamp(
     val time: String?,
     val repeat: Period?,
     val adjust: Period?,
+    val endTime: String? = null,
+    val repeatFromCompletion: Boolean = false,
 )
 
 data class Entry(
@@ -95,6 +97,8 @@ private fun stamp(match: MatchResult): Stamp? {
         time,
         periods[false],
         periods[true],
+        endTime,
+        detail.contains(".+"),
     )
 }
 

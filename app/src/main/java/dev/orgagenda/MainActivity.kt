@@ -82,7 +82,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Pick(selected: String, choices: List<String>, change: (String) -> Unit) {
+internal fun Pick(selected: String, choices: List<String>, change: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         OutlinedButton(onClick = { expanded = true }) { Text(selected + " ▾") }
@@ -158,22 +158,33 @@ private fun start(day: LocalDate, span: String) =
 private fun AgendaApp(model: AgendaModel) {
     val snapshot = model.snapshot
     var connection by rememberSaveable { mutableStateOf(false) }
-    var path by rememberSaveable { mutableStateOf("") }
-    var line by rememberSaveable { mutableIntStateOf(1) }
+    var paths by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var lines by rememberSaveable { mutableStateOf(arrayListOf<Int>()) }
     val listState = rememberLazyListState()
     val saved = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-    BackHandler(connection || path.isNotEmpty()) {
-        connection = false
-        path = ""
+    fun open(location: Location) {
+        paths = ArrayList(paths + location.path)
+        lines = ArrayList(lines + location.line)
     }
+    fun back() {
+        if (connection) connection = false
+        else if (paths.isNotEmpty()) {
+            saved.removeState("reader-" + paths.size)
+            paths = ArrayList(paths.dropLast(1))
+            lines = ArrayList(lines.dropLast(1))
+        }
+    }
+    BackHandler(connection || paths.isNotEmpty()) { back() }
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
         if (connection || snapshot == null) {
             Connection(model) { connection = false }
             return@Column
         }
-        val source = snapshot.documents.firstOrNull { it.path == path }
+        val source = snapshot.documents.firstOrNull { it.path == paths.lastOrNull() }
         if (source != null) {
-            Source(source, line) { path = "" }
+            saved.SaveableStateProvider("reader-" + paths.size) {
+                Source(snapshot.documents, source, lines.last(), ::open, ::back)
+            }
             return@Column
         }
         saved.SaveableStateProvider(snapshot.url) {
@@ -182,33 +193,8 @@ private fun AgendaApp(model: AgendaModel) {
                 model,
                 listState,
                 { connection = true },
-                { e ->
-                    path = e.path
-                    line = e.line
-                },
+                { e -> open(Location(e.path, e.line)) },
             )
-        }
-    }
-}
-
-@Composable
-private fun Source(doc: Document, line: Int, back: () -> Unit) {
-    Row(Modifier.padding(8.dp)) {
-        TextButton(onClick = back) { Text("返回") }
-        Text(doc.path + " · " + line, Modifier.padding(12.dp))
-    }
-    val lines = remember(doc) { doc.raw.lines() }
-    val state = rememberLazyListState((line - 1).coerceIn(lines.indices))
-    LazyColumn(state = state, contentPadding = PaddingValues(12.dp)) {
-        itemsIndexed(lines) { i, value ->
-            SelectionContainer {
-                Text(
-                    value.ifEmpty { " " },
-                    color =
-                        if (i + 1 == line) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurface,
-                )
-            }
         }
     }
 }
@@ -247,6 +233,9 @@ private fun Browser(
             prefs.getString("blocks", "Agenda,NEXT,WAITING").orEmpty().split(',').toSet()
         )
     }
+    var custom by remember { mutableStateOf(prefs.customViews()) }
+    val selected = custom.find { it.name == view }
+    var manage by rememberSaveable { mutableStateOf(false) }
     var chooseBlocks by remember { mutableStateOf(false) }
     val entries = remember(snapshot) { snapshot.documents.flatMap { it.entries } }
     val names = remember(entries) { entries.flatMap { it.tags + it.category }.toSet() }
@@ -262,6 +251,7 @@ private fun Browser(
             until,
             today,
             blocks,
+            selected,
         ) {
             value = null
             value =
@@ -269,27 +259,39 @@ private fun Browser(
                     runCatching {
                         val keep = compileQuery(appliedFilter, true, names, today)
                         val matching = entries.filter(keep)
-                        fun sections(v: String): List<Section> =
+                        fun sections(
+                            v: String,
+                            items: List<Entry> = matching,
+                            term: String = query,
+                        ): List<Section> =
                             when (v) {
                                 "Agenda" ->
-                                    calendar(
-                                        matching,
-                                        from,
-                                        until,
-                                        today,
-                                        span == "月" || span == "年",
-                                    )
-                                "工时报表" -> clockSections(matching, from, until)
-                                else -> listOf(Section(v, listing(matching, v, query, today)))
+                                    calendar(items, from, until, today, span == "月" || span == "年")
+                                "工时报表" -> clockSections(items, from, until)
+                                else -> listOf(Section(v, listing(items, v, term, today)))
                             }
-                        if (view == "组合视图") views.filter { it in blocks }.flatMap(::sections)
-                        else sections(view)
+                        when {
+                            selected != null ->
+                                selected.blocks.flatMap { block ->
+                                    val rows =
+                                        if (block.filter.isBlank()) matching
+                                        else
+                                            matching.filter(
+                                                compileQuery(block.filter, true, names, today)
+                                            )
+                                    sections(block.type, rows, block.query)
+                                }
+                            view == "组合视图" -> views.filter { it in blocks }.flatMap { sections(it) }
+                            else -> sections(view)
+                        }
                     }
                 }
         }
     Column(Modifier.padding(horizontal = 12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Pick(view, views) { view = it }
+            Pick(view, listOf(manageViews) + custom.map { it.name } + views) {
+                if (it == manageViews) manage = true else view = it
+            }
             TextButton(onClick = { model.sync(snapshot.url) }, enabled = !model.busy) { Text("刷新") }
             TextButton(onClick = connect) { Text("仓库") }
             TextButton(onClick = { showFilter = !showFilter }) { Text("过滤") }
@@ -321,7 +323,10 @@ private fun Browser(
         if (view in listOf("关键词搜索", "标签／属性／状态"))
             OutlinedTextField(query, { query = it }, label = { Text(view) }, singleLine = true)
         if (view == "组合视图") TextButton(onClick = { chooseBlocks = true }) { Text("选择视图区块") }
-        if (view in listOf("Agenda", "工时报表", "组合视图")) {
+        if (
+            view in listOf("Agenda", "工时报表", "组合视图") ||
+                selected?.blocks?.any { it.type in setOf("Agenda", "工时报表") } == true
+        ) {
             Row {
                 Pick(span, listOf("日", "周", "月", "年", "自定")) {
                     span = it
@@ -345,6 +350,13 @@ private fun Browser(
             }
         }
     }
+    if (manage)
+        ViewManager(custom, names, { manage = false }) { updated, oldName, newName ->
+            prefs.storeViews(updated)
+            custom = updated
+            if (newName != null) view = newName else if (view == oldName) view = "Agenda"
+            manage = false
+        }
     if (jump) {
         var date by remember { mutableStateOf(from.toString()) }
         val target = runCatching { LocalDate.parse(date) }.getOrNull()
