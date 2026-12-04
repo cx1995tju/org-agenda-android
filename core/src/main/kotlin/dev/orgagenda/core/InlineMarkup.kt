@@ -5,6 +5,7 @@ data class InlineRun(
     val marks: Set<Char> = emptySet(),
     val target: String? = null,
     val anchor: String? = null,
+    val formula: OrgFormula? = null,
 )
 
 private fun Char.isCjk() = this.code in 0x2e80..0x9fff || this.code in 0xf900..0xfaff
@@ -16,7 +17,7 @@ private fun boundary(char: Char?) =
         char in "()[]{}<>\"'.,:;!?—–，。！？、：；“”‘’*_/+~="
 
 /** Parse one displayed line. Code and verbatim text keep all of their contents literal. */
-fun inlineMarkup(text: String): List<InlineRun> = buildList {
+fun inlineMarkup(text: String, math: Boolean = false): List<InlineRun> = buildList {
     fun parse(from: Int, until: Int, marks: Set<Char>, target: String?) {
         var plain = from
         var i = from
@@ -24,6 +25,16 @@ fun inlineMarkup(text: String): List<InlineRun> = buildList {
             if (end > plain) add(InlineRun(text.substring(plain, end), marks, target))
         }
         while (i < until) {
+            if (math && (text[i] == '\\' || text[i] == '$')) {
+                val formula = formulaAt(text, i, until)
+                if (formula != null) {
+                    flush(i)
+                    add(InlineRun(formula.source, marks, target, formula = formula))
+                    i += formula.source.length
+                    plain = i
+                    continue
+                }
+            }
             if (text.startsWith("[[", i) && target == null) {
                 val link = orgLink.matchAt(text, i)
                 if (link != null && link.range.last < until) {

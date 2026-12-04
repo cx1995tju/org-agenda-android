@@ -1,0 +1,22 @@
+:root { color-scheme: light dark; font: 100%/1.65 system-ui, sans-serif; }
+body { margin: 0; color: #25252a; background: #fff; }
+main { max-width: 48rem; margin: auto; padding: .6rem 1rem 35vh; overflow-wrap: anywhere; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.3; margin: 1.2em 0 .4em; }
+h1 { font-size: 1.65em; } h2 { font-size: 1.4em; }
+.gap { height: .65em; }
+.bullet { padding-inline-start: .4em; }
+details { margin: .5em 0; padding: .4em .65em; border-inline-start: 2px solid #aaa; }
+summary { cursor: pointer; }
+code, pre { font-family: monospace; background: #eeeef2; }
+pre { margin: 0; min-height: 1.5em; white-space: pre-wrap; }
+.wide, .math.display { display: block; max-width: 100%; overflow-x: auto; }
+.math.display { margin-block: .7em; }
+.math .katex-display { width: max-content; min-width: 100%; margin: .2em 0; }
+img { display: block; max-width: 100%; height: auto; }
+table { border-collapse: collapse; white-space: nowrap; }
+th, td { text-align: start; padding: .35em .65em; border: 1px solid #aaa; }
+a { color: #385bb5; }
+@media (prefers-color-scheme: dark) {
+  body { color: #e5e5ea; background: #18181a; }
+  code, pre { background: #303035; } a { color: #a9c6ff; }
+}

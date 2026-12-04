@@ -34,3 +34,19 @@ dependencies {
     }
     implementation("com.github.mwiede:jsch:0.2.24")
 }
+
+// Package the renderer and fonts once at build time for fully offline reading.
+val katexVersion = "0.18.11"
+val katexAssets by configurations.creating { isTransitive = false }
+dependencies.add(katexAssets.name, "org.webjars.npm:katex:$katexVersion")
+val prepareKatex by tasks.registering(Sync::class) {
+    from(katexAssets.elements.map { zipTree(it.single().asFile) }) {
+        val root = "META-INF/resources/webjars/katex/$katexVersion/"
+        include(root + "dist/katex.min.js", root + "dist/katex.min.css", root + "dist/fonts/*.woff2", root + "LICENSE*")
+        eachFile { path = path.removePrefix(root).removePrefix("dist/") }
+        includeEmptyDirs = false
+    }
+    into(layout.buildDirectory.dir("generated/mathAssets/katex"))
+}
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/mathAssets"))
+tasks.named("preBuild") { dependsOn(prepareKatex) }

@@ -176,6 +176,7 @@ private fun RepositoryScreen(model: AgendaModel, snapshot: Snapshot, connect: ()
     var directory by rememberSaveable { mutableStateOf("") }
     var paths by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var lines by rememberSaveable { mutableStateOf(arrayListOf<Int>()) }
+    var typesetOnOpen by rememberSaveable { mutableStateOf(false) }
     var fromDrawer by rememberSaveable { mutableStateOf(false) }
     var session by rememberSaveable { mutableIntStateOf(0) }
     val readers = key(session) { androidx.compose.runtime.saveable.rememberSaveableStateHolder() }
@@ -257,7 +258,17 @@ private fun RepositoryScreen(model: AgendaModel, snapshot: Snapshot, connect: ()
             if (source != null || file != null) {
                 readers.SaveableStateProvider(paths.size) {
                     if (source != null)
-                        Source(snapshot, source, lines.last(), ::open, ::back, ::showDrawer)
+                        Source(
+                            snapshot,
+                            source,
+                            lines.last(),
+                            ::open,
+                            ::back,
+                            ::showDrawer,
+                            typesetOnOpen,
+                        ) {
+                            typesetOnOpen = it
+                        }
                     else FilePreview(snapshot, requireNotNull(file), ::back, ::showDrawer)
                 }
             } else {

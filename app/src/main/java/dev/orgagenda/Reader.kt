@@ -35,6 +35,8 @@ internal fun Source(
     open: (Location) -> Unit,
     back: () -> Unit,
     browse: () -> Unit,
+    typesetOnOpen: Boolean,
+    modeChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val lines = remember(doc) { doc.raw.lines() }
@@ -63,10 +65,50 @@ internal fun Source(
     val state = rememberLazyListState(visible.indexOfLast { it <= line }.coerceAtLeast(0))
     val scope = rememberCoroutineScope()
     var focusLine by rememberSaveable { mutableIntStateOf(line) }
+    var useFocus by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(state) {
+        state.interactionSource.interactions.collect {
+            if (it is androidx.compose.foundation.interaction.DragInteraction.Start)
+                useFocus = false
+        }
+    }
     val prefs = remember { context.getSharedPreferences("reader", 0) }
     var fontSize by remember { mutableIntStateOf(prefs.getInt("fontSize", 16)) }
     var fontMenu by remember { mutableStateOf(false) }
     var outline by rememberSaveable { mutableStateOf(false) }
+    var typeset by rememberSaveable { mutableStateOf(typesetOnOpen) }
+    var htmlLine by rememberSaveable { mutableIntStateOf(line) }
+    var htmlOffset by rememberSaveable { mutableIntStateOf(0) }
+    var web by remember { mutableStateOf<TypesetView?>(null) }
+    var pendingNative by rememberSaveable { mutableStateOf<Int?>(null) }
+    fun returnToSource() {
+        val target = htmlLine.coerceIn(1, lines.size)
+        val block = byLine[target - 1]
+        if (
+            target > block.first &&
+                (block.metadata != null || block.blockName != null) &&
+                block.first !in expanded
+        )
+            expanded = ArrayList(expanded + block.first)
+        collapsedLists =
+            ArrayList(
+                collapsedLists.filterNot { start ->
+                    lists.groups[start]?.let { target in it.first..it.last } == true
+                }
+            )
+        pendingNative = target
+        focusLine = target
+        useFocus = true
+        typeset = false
+        modeChanged(false)
+    }
+    LaunchedEffect(pendingNative, typeset) {
+        val target = pendingNative
+        if (target != null && !typeset) {
+            state.scrollToItem(visible.indexOfLast { it <= target }.coerceAtLeast(0))
+            pendingNative = null
+        }
+    }
     val scale = fontSize / 16f
     fun follow(target: String) {
         if (webUri(target) != null) {
@@ -95,6 +137,28 @@ internal fun Source(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        TextButton(
+            onClick = {
+                if (typeset) {
+                    val page = web
+                    if (page == null) returnToSource() else page.capture { returnToSource() }
+                } else {
+                    htmlLine =
+                        if (useFocus) focusLine
+                        else visible.getOrNull(state.firstVisibleItemIndex) ?: line
+                    htmlOffset = 0
+                    typeset = true
+                    modeChanged(true)
+                }
+            }
+        ) {
+            Text(if (typeset) "Org 原文" else "排版阅读")
+        }
         TextButton(onClick = { outline = true }, enabled = headings.isNotEmpty()) { Text("目录") }
         Box {
             TextButton(onClick = { fontMenu = true }) { Text("字号") }
@@ -111,13 +175,40 @@ internal fun Source(
         }
     }
     if (outline) {
-        val current = visible.getOrNull(state.firstVisibleItemIndex) ?: line
+        val current =
+            if (typeset) htmlLine else visible.getOrNull(state.firstVisibleItemIndex) ?: line
         DocumentOutline(headings.values.toList(), current, { outline = false }) { entry ->
             outline = false
             focusLine = entry.line
+            useFocus = true
+            if (typeset) {
+                htmlLine = entry.line
+                htmlOffset = 0
+                web?.jump(entry.line)
+                return@DocumentOutline
+            }
             val index = visible.binarySearch(entry.line)
             if (index >= 0) scope.launch { state.scrollToItem(index) }
         }
+    }
+    if (typeset) {
+        HorizontalDivider()
+        key(snapshot.revision, doc.path) {
+            TypesetReader(
+                snapshot,
+                doc,
+                fontSize,
+                htmlLine,
+                htmlOffset,
+                { n, o ->
+                    htmlLine = n
+                    htmlOffset = o
+                },
+                { web = it },
+                ::follow,
+            )
+        }
+        return
     }
     val tables = remember(doc) { readerTables(lines, blocks) }
     val tableStyle = MaterialTheme.typography.bodyMedium.scaled(scale)
