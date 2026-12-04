@@ -173,6 +173,7 @@ private fun AgendaApp(model: AgendaModel) {
 
 @Composable
 private fun RepositoryScreen(model: AgendaModel, snapshot: Snapshot, connect: () -> Unit) {
+    var fileQuery by rememberSaveable { mutableStateOf("") }
     var directory by rememberSaveable { mutableStateOf("") }
     var paths by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var lines by rememberSaveable { mutableStateOf(arrayListOf<Int>()) }
@@ -182,7 +183,11 @@ private fun RepositoryScreen(model: AgendaModel, snapshot: Snapshot, connect: ()
     val readers = key(session) { androidx.compose.runtime.saveable.rememberSaveableStateHolder() }
     val agenda = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val listState = rememberLazyListState()
-    val drawer = rememberDrawerState(DrawerValue.Closed)
+    // Returning from a file restores the drawer as the current destination.
+    var drawerVisit by rememberSaveable { mutableIntStateOf(0) }
+    val drawer = key(drawerVisit) {
+        rememberDrawerState(if (drawerVisit == 0) DrawerValue.Closed else DrawerValue.Open)
+    }
     val scope = rememberCoroutineScope()
     fun showDrawer() {
         scope.launch { drawer.open() }
@@ -193,7 +198,7 @@ private fun RepositoryScreen(model: AgendaModel, snapshot: Snapshot, connect: ()
     fun open(location: Location) {
         paths = ArrayList(paths + location.path)
         lines = ArrayList(lines + location.line)
-        directory = location.path.substringBeforeLast('/', "")
+        if (fileQuery.isBlank()) directory = location.path.substringBeforeLast('/', "")
     }
     fun resetReaders() {
         paths = arrayListOf()
@@ -209,10 +214,12 @@ private fun RepositoryScreen(model: AgendaModel, snapshot: Snapshot, connect: ()
         readers.removeState(paths.size)
         paths = ArrayList(paths.dropLast(1))
         lines = ArrayList(lines.dropLast(1))
-        if (paths.isNotEmpty()) directory = paths.last().substringBeforeLast('/', "")
+        if (paths.isNotEmpty()) {
+            if (fileQuery.isBlank()) directory = paths.last().substringBeforeLast('/', "")
+        }
         else if (fromDrawer) {
             fromDrawer = false
-            showDrawer()
+            drawerVisit++
         }
     }
     BackHandler(drawer.isOpen || paths.isNotEmpty()) { back() }
@@ -235,6 +242,9 @@ private fun RepositoryScreen(model: AgendaModel, snapshot: Snapshot, connect: ()
                 Directory(
                     snapshot,
                     folder,
+                    drawer.isOpen,
+                    fileQuery,
+                    { fileQuery = it },
                     { directory = it },
                     { path ->
                         resetReaders()

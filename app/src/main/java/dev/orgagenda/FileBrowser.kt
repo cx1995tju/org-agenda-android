@@ -5,17 +5,26 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import dev.orgagenda.core.isImagePath
+import dev.orgagenda.core.searchFilePaths
 import java.nio.ByteBuffer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -27,10 +36,58 @@ internal fun RepositoryMenuButton(open: () -> Unit) {
 internal fun Directory(
     snapshot: Snapshot,
     path: String,
+    drawerOpen: Boolean,
+    query: String,
+    updateQuery: (String) -> Unit,
     enter: (String) -> Unit,
     open: (String) -> Unit,
     agenda: () -> Unit,
 ) {
+    val focus = LocalFocusManager.current
+    var searchFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(drawerOpen) { if (!drawerOpen && searchFocused) focus.clearFocus() }
+    val folders = rememberSaveableStateHolder()
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+        Text("仓库目录", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        TextButton(onClick = agenda) { Text("回到 Agenda") }
+    }
+    OutlinedTextField(
+        value = query,
+        onValueChange = updateQuery,
+        label = { Text("搜索仓库文件") },
+        singleLine = true,
+        modifier =
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp).onFocusChanged {
+                searchFocused = it.hasFocus
+            },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+        trailingIcon =
+            if (query.isEmpty()) null
+            else
+                ({
+                    IconButton(
+                        onClick = {
+                            updateQuery("")
+                            focus.clearFocus()
+                        }
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "清除搜索")
+                    }
+                }),
+    )
+    if (query.isNotBlank()) {
+        key(snapshot.revision, query.trim()) {
+            FileSearchResults(snapshot, query.trim()) { file ->
+                focus.clearFocus()
+                open(file)
+            }
+        }
+        return
+    }
     val entries =
         remember(snapshot, path) {
             snapshot.children[path]
@@ -43,13 +100,6 @@ internal fun Directory(
                     )
                 )
         }
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-    ) {
-        Text("仓库目录", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        TextButton(onClick = agenda) { Text("回到 Agenda") }
-    }
     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         TextButton(onClick = { enter("") }, enabled = path.isNotEmpty()) { Text("根目录") }
         key(path) {
@@ -78,7 +128,6 @@ internal fun Directory(
     }
     HorizontalDivider()
     if (entries.isEmpty()) Text("目录为空", Modifier.padding(16.dp))
-    val folders = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     folders.SaveableStateProvider(path) {
         LazyColumn {
             items(entries, key = { it.path }) { file ->
@@ -99,6 +148,46 @@ internal fun Directory(
                 HorizontalDivider()
             }
         }
+    }
+}
+
+@Composable
+private fun FileSearchResults(snapshot: Snapshot, query: String, open: (String) -> Unit) {
+    val matches by
+        produceState<List<String>?>(null, snapshot, query) {
+            value =
+                withContext(Dispatchers.Default) {
+                    val paths =
+                        snapshot.files.values
+                            .asSequence()
+                            .onEach { ensureActive() }
+                            .filter { it.kind != ItemKind.DIRECTORY }
+                            .map { it.path }
+                    searchFilePaths(paths, query)
+                }
+        }
+    val paths = matches
+    when {
+        paths == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        paths.isEmpty() -> Text("没有匹配的文件", Modifier.padding(16.dp))
+        else ->
+            LazyColumn {
+                items(paths, key = { it }) { path ->
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clickable { open(path) }
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Text(path.substringAfterLast('/'))
+                        Text(
+                            path,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    HorizontalDivider()
+                }
+            }
     }
 }
 
