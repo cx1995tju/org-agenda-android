@@ -118,6 +118,7 @@ fun compileQuery(
     knownNames: Set<String> = emptySet(),
     today: LocalDate = LocalDate.now(),
 ): (Entry) -> Boolean {
+    fun Entry.queryTags() = if (resultFilter) filterTags else tags
     val expression = input.trim()
     if (expression.isEmpty()) return { true }
     val alternatives = mutableListOf<MutableList<Predicate>>(mutableListOf())
@@ -187,7 +188,7 @@ fun compileQuery(
                     val name = literal ?: g[6]
                     if (!negative) searched += name.lowercase()
                     predicate = { e ->
-                        e.tags.any { it.equals(name, ignoreCase = resultFilter) } ||
+                        e.queryTags().any { it.equals(name, ignoreCase = resultFilter) } ||
                             (resultFilter && e.category.equals(name, true))
                     }
                 }
@@ -209,7 +210,8 @@ fun compileQuery(
                     val regex = vimPattern(g[2])
                     predicate = { e ->
                         (g[1].lowercase() != "tag" && regex.containsMatchIn(e.category)) ||
-                            (g[1].lowercase() != "category" && e.tags.any(regex::containsMatchIn))
+                            (g[1].lowercase() != "category" &&
+                                e.queryTags().any(regex::containsMatchIn))
                     }
                 }
             }
@@ -226,5 +228,28 @@ fun compileQuery(
                 (disabled.lowercase() in setOf("", "t", "true") ||
                     tags(disabled).any { it.lowercase() in searched })
         !suppressed && statesFilter(e) && alternatives.any { group -> group.all { it(e) } }
+    }
+}
+
+/** Complete the longest possible name first, since a category may contain hyphens. */
+fun filterCompletions(input: String, names: Set<String>): List<String> {
+    var start = 0
+    val used = mutableSetOf<String>()
+    while (true) {
+        val prefix = input.substring(start)
+        val base = input.take(start)
+        val matches =
+            names
+                .asSequence()
+                .filter { it.startsWith(prefix, true) && it.lowercase() !in used && it != prefix }
+                .distinctBy { it.lowercase() }
+                .sortedWith(String.CASE_INSENSITIVE_ORDER)
+                .map { base + it }
+                .toList()
+        if (matches.isNotEmpty()) return matches
+        val operator = input.indexOfAny(charArrayOf('+', '-', '&', '|'), start)
+        if (operator < 0) return emptyList()
+        used += input.substring(start, operator).lowercase()
+        start = operator + 1
     }
 }

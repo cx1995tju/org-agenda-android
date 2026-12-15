@@ -16,8 +16,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -82,10 +84,26 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-internal fun Pick(selected: String, choices: List<String>, change: (String) -> Unit) {
+internal fun Pick(
+    selected: String,
+    choices: List<String>,
+    modifier: Modifier = Modifier,
+    change: (String) -> Unit,
+) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton(onClick = { expanded = true }) { Text(selected + " ▾") }
+    Box(modifier) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            contentPadding = PaddingValues(horizontal = 12.dp),
+        ) {
+            Text(
+                selected,
+                Modifier.weight(1f, fill = false),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(" ▾")
+        }
         DropdownMenu(expanded, { expanded = false }) {
             choices.forEach {
                 DropdownMenuItem(
@@ -283,14 +301,17 @@ private fun RepositoryScreen(model: AgendaModel, snapshot: Snapshot, connect: ()
                 }
             } else {
                 agenda.SaveableStateProvider("agenda") {
-                    Browser(snapshot, model, listState, connect, ::showDrawer) {
-                        open(Location(it.path, it.line))
-                    }
+                    Browser(snapshot, model, listState, connect, ::showDrawer, ::open)
                 }
             }
         }
     }
 }
+
+private data class AgendaDisplay(
+    val sections: List<Section<AgendaLine>>,
+    val availableNames: Set<String>,
+)
 
 @Composable
 private fun Browser(
@@ -299,7 +320,7 @@ private fun Browser(
     state: LazyListState,
     connect: () -> Unit,
     browse: () -> Unit,
-    open: (Entry) -> Unit,
+    open: (Location) -> Unit,
 ) {
     var today by remember { mutableStateOf(LocalDate.now()) }
     LaunchedEffect(Unit) {
@@ -327,14 +348,29 @@ private fun Browser(
             prefs.getString("blocks", "Agenda,NEXT,WAITING").orEmpty().split(',').toSet()
         )
     }
+    var opportunityTags by remember {
+        mutableStateOf(
+            prefs.getStringSet("opportunityTags", null)?.toSet() ?: defaultOpportunityTags
+        )
+    }
+    var configureTags by rememberSaveable { mutableStateOf(false) }
+    var filterFocused by remember { mutableStateOf(false) }
     var custom by remember { mutableStateOf(prefs.customViews()) }
     val selected = custom.find { it.name == view }
     var manage by rememberSaveable { mutableStateOf(false) }
     var chooseBlocks by remember { mutableStateOf(false) }
     val entries = remember(snapshot) { snapshot.documents.flatMap { it.entries } }
-    val names = remember(entries) { entries.flatMap { it.tags + it.category }.toSet() }
+    val names =
+        remember(entries) {
+            buildSet {
+                for (entry in entries) {
+                    addAll(entry.filterTags)
+                    add(entry.category)
+                }
+            }
+        }
     val result by
-        produceState<Result<List<Section>>?>(
+        produceState<Result<AgendaDisplay>?>(
             null,
             snapshot,
             view,
@@ -346,46 +382,85 @@ private fun Browser(
             today,
             blocks,
             selected,
+            opportunityTags,
         ) {
             value = null
             value =
                 withContext(Dispatchers.Default) {
                     runCatching {
                         val keep = compileQuery(appliedFilter, true, names, today)
-                        val matching = entries.filter(keep)
+                        val available = mutableSetOf<String>()
                         fun sections(
                             v: String,
-                            items: List<Entry> = matching,
                             term: String = query,
-                        ): List<Section> =
-                            when (v) {
-                                "Agenda" ->
-                                    calendar(items, from, until, today, span == "月" || span == "年")
-                                "工时报表" -> clockSections(items, from, until)
-                                else -> listOf(Section(v, listing(items, v, term, today)))
+                            blockFilter: String = "",
+                        ): List<Section<AgendaLine>> {
+                            val blockMatches = compileQuery(blockFilter, true, names, today)
+                            fun include(entry: Entry): Boolean {
+                                if (!blockMatches(entry)) return false
+                                available.add(entry.category)
+                                available.addAll(entry.filterTags)
+                                return keep(entry)
                             }
-                        when {
-                            selected != null ->
-                                selected.blocks.flatMap { block ->
-                                    val rows =
-                                        if (block.filter.isBlank()) matching
-                                        else
-                                            matching.filter(
-                                                compileQuery(block.filter, true, names, today)
-                                            )
-                                    sections(block.type, rows, block.query)
-                                }
-                            view == "组合视图" -> views.filter { it in blocks }.flatMap { sections(it) }
-                            else -> sections(view)
+                            return when (v) {
+                                "Agenda" ->
+                                    calendar(
+                                        entries,
+                                        from,
+                                        until,
+                                        today,
+                                        span == "月" || span == "年",
+                                        ::include,
+                                    )
+                                "工时报表" -> clockSections(entries, from, until, ::include)
+                                else ->
+                                    listOf(
+                                        Section(
+                                            v,
+                                            agendaOutline(
+                                                entries,
+                                                v,
+                                                term,
+                                                today,
+                                                opportunityTags,
+                                                ::include,
+                                            ),
+                                        )
+                                    )
+                            }
                         }
+                        val sections =
+                            when {
+                                selected != null ->
+                                    selected.blocks.flatMap { block ->
+                                        sections(block.type, block.query, block.filter)
+                                    }
+                                view == "组合视图" ->
+                                    views.filter { it in blocks }.flatMap { sections(it) }
+                                else -> sections(view)
+                            }
+                        AgendaDisplay(sections, available)
                     }
                 }
         }
     Column(Modifier.padding(horizontal = 12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             RepositoryMenuButton(browse)
-            Pick(view, listOf(manageViews) + custom.map { it.name } + views) {
-                if (it == manageViews) manage = true else view = it
+            Pick(
+                when (view) {
+                    nextActive -> "2 种状态"
+                    fourStates -> "4 种状态"
+                    opportunities -> "机会"
+                    else -> view
+                },
+                views + custom.map { it.name } + manageViews,
+                Modifier.weight(1f, fill = false),
+            ) {
+                if (it == manageViews) manage = true
+                else if (view != it) {
+                    view = it
+                    state.requestScrollToItem(0)
+                }
             }
             TextButton(onClick = { model.sync(snapshot.url) }, enabled = !model.busy) { Text("刷新") }
             TextButton(onClick = { showFilter = !showFilter }) { Text("过滤") }
@@ -403,20 +478,34 @@ private fun Browser(
         if (model.busy) LinearProgressIndicator()
         if (model.message.isNotEmpty())
             Text(model.message, style = MaterialTheme.typography.labelMedium)
-        if (showFilter || filter.isNotBlank())
+        if (showFilter || filter.isNotBlank()) {
+            fun updateFilter(input: String) {
+                filter = input
+                val error =
+                    runCatching { compileQuery(input, true, names, today) }.exceptionOrNull()
+                filterError = error?.localizedMessage.orEmpty()
+                if (error == null) appliedFilter = input
+            }
             OutlinedTextField(
                 filter,
-                { input ->
-                    filter = input
-                    val error =
-                        runCatching { compileQuery(input, true, names, today) }.exceptionOrNull()
-                    filterError = error?.localizedMessage.orEmpty()
-                    if (error == null) appliedFilter = input
-                },
+                ::updateFilter,
+                modifier = Modifier.onFocusChanged { filterFocused = it.isFocused },
                 label = { Text("结果过滤") },
                 isError = filterError.isNotBlank(),
                 singleLine = true,
             )
+            if (filterFocused) {
+                val available = result?.getOrNull()?.availableNames.orEmpty()
+                val suggestions =
+                    remember(filter, available) { filterCompletions(filter, available) }
+                if (suggestions.isNotEmpty())
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(suggestions) { name ->
+                            AssistChip(onClick = { updateFilter(name) }, label = { Text(name) })
+                        }
+                    }
+            }
+        }
         if (filterError.isNotBlank()) Text(filterError, style = MaterialTheme.typography.labelSmall)
         if (view in listOf("关键词搜索", "标签／属性／状态"))
             OutlinedTextField(query, { query = it }, label = { Text(view) }, singleLine = true)
@@ -446,6 +535,13 @@ private fun Browser(
             TextButton(onClick = { jump = true }) {
                 Text(from.toString() + " 至 " + until.minusDays(1))
             }
+        }
+    }
+    if (configureTags) {
+        OpportunitySettings(opportunityTags, { configureTags = false }) { updated ->
+            prefs.edit().putStringSet("opportunityTags", updated).apply()
+            opportunityTags = updated
+            configureTags = false
         }
     }
     if (manage)
@@ -509,7 +605,7 @@ private fun Browser(
             },
             confirmButton = { TextButton(onClick = { chooseBlocks = false }) { Text("完成") } },
         )
-    val sections = result?.getOrNull().orEmpty()
+    val sections = result?.getOrNull()?.sections.orEmpty()
     if (result == null) LinearProgressIndicator()
     result?.exceptionOrNull()?.let { Text(it.localizedMessage ?: "表达式有误", Modifier.padding(12.dp)) }
     if (result?.isSuccess == true && sections.all { it.rows.isEmpty() })
@@ -517,36 +613,115 @@ private fun Browser(
     LazyColumn(state = state, contentPadding = PaddingValues(12.dp)) {
         sections.forEach { section ->
             item {
-                Text(
-                    section.name,
-                    Modifier.padding(vertical = 8.dp),
-                    style = MaterialTheme.typography.titleMedium,
-                )
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text(
+                        section.name,
+                        Modifier.weight(1f).padding(vertical = 8.dp),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    if (view == opportunities) {
+                        TextButton(onClick = { configureTags = true }) { Text("设置机会标签") }
+                    }
+                }
             }
             items(section.rows) { row ->
-                val e = row.entry
-                Column(Modifier.fillMaxWidth().clickable { open(e) }.padding(vertical = 8.dp)) {
-                    Text(
-                        listOf(
-                                if (e.level == 0) "[FILE]" else e.state,
-                                e.priority
-                                    .takeIf(String::isNotEmpty)
-                                    ?.let { "[#" + it + "]" }
-                                    .orEmpty(),
-                                e.title,
-                            )
-                            .filter(String::isNotBlank)
-                            .joinToString(" ")
-                    )
-                    Text(
-                        (listOf(row.label, e.category) + e.tags.map { "#" + it })
-                            .filter(String::isNotBlank)
-                            .joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                when (row) {
+                    is OutlineRow -> AgendaOutlineItem(row, open)
+                    is Row -> AgendaItem(row, open)
                 }
-                HorizontalDivider()
             }
         }
     }
+}
+
+@Composable
+private fun AgendaItem(row: Row, open: (Location) -> Unit) {
+    val e = row.entry
+    Column(
+        Modifier.fillMaxWidth()
+            .clickable { open(Location(e.path, e.line)) }
+            .padding(vertical = 8.dp)
+    ) {
+        Text(e.agendaTitle())
+        Text(
+            (listOf(row.label, e.category) + e.tags.map { "#" + it })
+                .filter(String::isNotBlank)
+                .joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun AgendaOutlineItem(row: OutlineRow, open: (Location) -> Unit) {
+    val target = row.target
+    val category = row.depth == 0
+    val path = row.entry?.level == 0 || row.entry == null
+    val tags = row.entry?.tags.orEmpty()
+    val action = if (target == null) Modifier else Modifier.clickable { open(target) }
+    Column(
+        Modifier.fillMaxWidth()
+            .then(action)
+            .padding(
+                start = (row.depth.coerceAtMost(8) * 12).dp,
+                top = if (category) 12.dp else 7.dp,
+                bottom = 7.dp,
+            )
+    ) {
+        Text(
+            row.title,
+            style =
+                when {
+                    category -> MaterialTheme.typography.titleMedium
+                    path -> MaterialTheme.typography.labelLarge
+                    else -> MaterialTheme.typography.bodyLarge
+                },
+            color =
+                when {
+                    path && target != null -> MaterialTheme.colorScheme.primary
+                    path && !category -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+        )
+        if (tags.isNotEmpty())
+            Text(
+                tags.joinToString(" · ") { "#$it" },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+    }
+}
+
+@Composable
+private fun OpportunitySettings(
+    current: Set<String>,
+    close: () -> Unit,
+    save: (Set<String>) -> Unit,
+) {
+    var input by rememberSaveable { mutableStateOf(current.joinToString(" ")) }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("设置机会标签") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    input,
+                    { input = it },
+                    label = { Text("标签") },
+                    supportingText = { Text("用空格或冒号分隔，匹配任一标签。留空可清空清单。") },
+                    maxLines = 4,
+                )
+                TextButton(onClick = { input = defaultOpportunityTags.joinToString(" ") }) {
+                    Text("恢复默认")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { save(tags(input).mapTo(linkedSetOf()) { it.lowercase() }) }) {
+                Text("保存")
+            }
+        },
+        dismissButton = { TextButton(onClick = close) { Text("取消") } },
+    )
 }

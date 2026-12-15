@@ -5,9 +5,20 @@ import java.time.LocalDate
 import java.time.Period
 import java.time.temporal.ChronoUnit
 
-data class Row(val entry: Entry, val label: String = "")
+fun Entry.agendaTitle(): String =
+    listOf(
+            if (level == 0) "[FILE]" else state,
+            priority.takeIf { it.isNotEmpty() }?.let { "[#$it]" }.orEmpty(),
+            title,
+        )
+        .filter(String::isNotBlank)
+        .joinToString(" ")
 
-data class Section(val name: String, val rows: List<Row>)
+sealed interface AgendaLine
+
+data class Row(val entry: Entry, val label: String = "") : AgendaLine
+
+data class Section<out T : AgendaLine>(val name: String, val rows: List<T>)
 
 private fun Stamp.occurs(day: LocalDate): Boolean {
     if (day == date || (kind.isEmpty() && end != null && day in date..end)) return true
@@ -52,7 +63,8 @@ fun calendar(
     until: LocalDate,
     today: LocalDate,
     hideEmpty: Boolean = false,
-): List<Section> {
+    keep: (Entry) -> Boolean = { true },
+): List<Section<Row>> {
     val dated = entries.filter { !it.archived && it.dates.isNotEmpty() }
     return generateSequence(from) { it.plusDays(1) }
         .takeWhile { it < until }
@@ -62,7 +74,7 @@ fun calendar(
                     .mapNotNull { entry ->
                         val stamps =
                             entry.dates.filter { it.matches(day, today, entry.state in finished) }
-                        if (stamps.isEmpty()) null
+                        if (stamps.isEmpty() || !keep(entry)) null
                         else entry to stamps.sortedBy { it.kind != "DEADLINE" }
                     }
                     .sortedWith(
@@ -100,66 +112,93 @@ fun calendar(
         .toList()
 }
 
+const val nextActive = "NEXT + ACTIVE"
+const val fourStates = "NEXT + ACTIVE + WATCH + SOMEDAY"
+
+const val opportunities = "Opportunities"
+val defaultOpportunityTags = setOf("thought", "chance", "trend", "idea")
+
 val views =
     listOf(
         "Agenda",
-        "project",
         "NEXT",
+        nextActive,
+        fourStates,
+        "WARNING",
+        opportunities,
+        "标签／属性／状态",
+        "关键词搜索",
+        "project",
         "TODO",
         "SOMEDAY",
         "WATCH",
         "WAITING",
         "CANCELLED",
         "done",
-        "WARNING",
-        "标签／属性／状态",
-        "关键词搜索",
         "工时报表",
         "组合视图",
     )
+
+private fun Entry.disablesTag(tag: String): Boolean {
+    val value = props["DISABLE_TAG_FILTER"] ?: return false
+    return value.isBlank() || tags(value).any { it.equals(tag, true) }
+}
+
+internal fun listMatcher(
+    view: String,
+    query: String,
+    today: LocalDate,
+    opportunityTags: Set<String>,
+): (Entry) -> Boolean {
+    if (view == opportunities) {
+        val wanted = opportunityTags.mapTo(mutableSetOf()) { it.lowercase() }
+        return { entry ->
+            !entry.archived &&
+                entry.matchTags.any { tag ->
+                    tag.lowercase() in wanted && (entry.level == 0 || !entry.disablesTag(tag))
+                }
+        }
+    }
+    val match =
+        when (view) {
+            "project" -> compileQuery("+project", today = today)
+            "WARNING" -> compileQuery("warning|WARNING", today = today)
+            "标签／属性／状态" -> compileQuery(query, today = today)
+            else -> null
+        }
+    val keywords =
+        when (view) {
+            nextActive -> setOf("NEXT", "ACTIVE")
+            fourStates -> setOf("NEXT", "ACTIVE", "WATCH", "SOMEDAY")
+            "TODO" -> states.toSet() - finished
+            else -> setOf(view)
+        }
+    return { e ->
+        when {
+            view == "关键词搜索" ->
+                e.level > 0 &&
+                    query.isNotBlank() &&
+                    (e.title.contains(query, true) || e.body.contains(query, true))
+            e.archived -> false
+            match != null -> (view != "标签／属性／状态" || query.isNotBlank()) && match(e)
+            view == "done" ->
+                e.state in finished &&
+                    listOf("daily", "weekly").none { e.category.contains(it, true) }
+            else -> e.state in keywords
+        }
+    }
+}
 
 fun listing(
     entries: List<Entry>,
     view: String,
     query: String = "",
     today: LocalDate = LocalDate.now(),
-): List<Row> {
-    val match =
-        when (view) {
-            "project",
-            "WARNING" -> compileQuery("+" + view.lowercase(), today = today)
-            "标签／属性／状态" -> compileQuery(query, today = today)
-            else -> null
-        }
-    val byTags = match != null || view in listOf("NEXT", "SOMEDAY")
-    val order =
-        if (byTags) compareBy<Entry>({ it.priority.ifEmpty { "B" } }, { it.path }, { it.line })
-        else
-            compareBy<Entry>(
-                { states.indexOf(it.state).takeIf { n -> n >= 0 } ?: 99 },
-                { it.fileCategory },
-                { it.path },
-                { it.line },
-            )
-    return entries
-        .filter { e ->
-            when {
-                view == "关键词搜索" ->
-                    e.level > 0 &&
-                        query.isNotBlank() &&
-                        (e.title.contains(query, true) || e.body.contains(query, true))
-                e.archived -> false
-                match != null -> match(e) && (view != "标签／属性／状态" || query.isNotBlank())
-                view == "TODO" -> e.state in states && e.state !in finished
-                view == "done" ->
-                    e.state in finished &&
-                        listOf("daily", "weekly").none { e.category.contains(it, true) }
-                else -> e.state == view
-            }
-        }
-        .sortedWith(order)
-        .map(::Row)
-}
+    opportunityTags: Set<String> = defaultOpportunityTags,
+): List<Row> =
+    agendaOutline(entries, view, query, today, opportunityTags = opportunityTags).mapNotNull {
+        it.entry?.let(::Row)
+    }
 
 fun clockReport(entries: List<Entry>, from: LocalDate, until: LocalDate): List<Row> =
     entries
@@ -177,8 +216,13 @@ fun clockReport(entries: List<Entry>, from: LocalDate, until: LocalDate): List<R
             if (minutes == 0L) null else Row(entry, "%d:%02d".format(minutes / 60, minutes % 60))
         }
 
-fun clockSections(entries: List<Entry>, from: LocalDate, until: LocalDate): List<Section> {
-    val rows = clockReport(entries, from, until)
+fun clockSections(
+    entries: List<Entry>,
+    from: LocalDate,
+    until: LocalDate,
+    keep: (Entry) -> Boolean = { true },
+): List<Section<Row>> {
+    val rows = clockReport(entries, from, until).filter { keep(it.entry) }
     fun total(group: List<Row>): String {
         val minutes =
             group.sumOf { r ->
@@ -186,7 +230,7 @@ fun clockSections(entries: List<Entry>, from: LocalDate, until: LocalDate): List
             }
         return "%d:%02d".format(minutes / 60, minutes % 60)
     }
-    return listOf(Section("总工时 " + total(rows), emptyList())) +
+    return listOf(Section("总工时 " + total(rows), emptyList<Row>())) +
         rows
             .groupBy { it.entry.path }
             .map { (path, group) -> Section(path + " · " + total(group), group) }

@@ -33,6 +33,9 @@ data class Entry(
     val archived: Boolean,
     val clocks: List<Pair<java.time.LocalDateTime, java.time.LocalDateTime>>,
     val fileCategory: String = category,
+    // Keep displayed tags separate from file-tag exclusions and result-only matches.
+    val matchTags: Set<String> = tags,
+    val filterTags: Set<String> = matchTags,
 )
 
 data class Document(val path: String, val raw: String, val entries: List<Entry>) {
@@ -40,7 +43,7 @@ data class Document(val path: String, val raw: String, val entries: List<Entry>)
 }
 
 private val heading = Regex("""^(\*+) +(.*)$""")
-private val directive = Regex("""(?i)^#\+([\w_]+):\s*(.*)$""")
+private val directive = Regex("""(?i)^\s*#\+([\w_]+):\s*(.*)$""")
 private val property = Regex("""^\s*:([^:\s]+):\s*(.*?)\s*$""")
 private val suffix = Regex("""(?:^|\s)(:[\w@#%_:\p{L}.-]+:)\s*$""")
 private val timestamp =
@@ -104,6 +107,18 @@ private fun stamp(match: MatchResult): Stamp? {
     )
 }
 
+private fun defaultCategory(path: String): String {
+    val directory = path.substringBeforeLast('/', "")
+    val parent = directory.substringAfterLast('/')
+    val stem = path.substringAfterLast('/').substringBeforeLast('.')
+    return when {
+        parent == "weekly_record" -> "weekly"
+        parent.isEmpty() -> stem
+        stem == "index" -> directory.split('/').takeLast(2).joinToString("/")
+        else -> "$parent/$stem"
+    }.take(32)
+}
+
 fun parseOrg(path: String, raw: String): Document {
     val lines = raw.lines()
     var block = ""
@@ -118,12 +133,26 @@ fun parseOrg(path: String, raw: String): Document {
             }
         }
     val headers = visible.mapIndexedNotNull { i, s -> heading.matchEntire(s)?.let { i to it } }
-    val directives =
-        visible
-            .mapNotNull { directive.matchEntire(it)?.groupValues }
-            .associate { it[1].uppercase() to it[2] }
-    val cat = directives["CATEGORY"] ?: path.substringAfterLast('/').substringBeforeLast('.')
+    val directives = mutableMapOf<String, String>()
+    for (text in visible) {
+        if (heading.matches(text)) break
+        val match = directive.matchEntire(text) ?: continue
+        val key = match.groupValues[1].uppercase()
+        val value = match.groupValues[2].trim()
+        directives.putIfAbsent(key, value)
+    }
+    val cat = directives["CATEGORY"]?.ifBlank { null } ?: defaultCategory(path)
     val fileTags = tags(directives["FILETAGS"].orEmpty())
+    val disabled = directives["DISABLE_FILETAGS_FILTER"]?.let(::tags)
+    val excludedFileTags =
+        when {
+            disabled == null -> emptySet()
+            disabled.isEmpty() -> fileTags
+            else ->
+                fileTags.filterTo(mutableSetOf()) { tag -> disabled.any { it.equals(tag, true) } }
+        }
+    val enabledFileTags = fileTags - excludedFileTags
+    val inheritedFileTags = fileTags - exclusions(directives["NOINHERIT"], fileTags)
     val archive = path.endsWith(".org_archive")
     val entries = mutableListOf<Entry>()
     val fileProps =
@@ -134,7 +163,7 @@ fun parseOrg(path: String, raw: String): Document {
                 path,
                 1,
                 0,
-                cat,
+                directives["TITLE"] ?: path.substringAfterLast('/').substringBeforeLast('.'),
                 "",
                 cat,
                 "",
@@ -144,6 +173,7 @@ fun parseOrg(path: String, raw: String): Document {
                 emptyList(),
                 archive,
                 emptyList(),
+                matchTags = enabledFileTags,
             )
     data class Parent(val entry: Entry, val excluded: Set<String>)
     val stack = mutableListOf<Parent>()
@@ -182,11 +212,12 @@ fun parseOrg(path: String, raw: String): Document {
         if (state.isNotEmpty()) title = title.removePrefix(state).trimStart()
         val priority = priorityMarker.find(title)?.groupValues?.get(1).orEmpty()
         title = title.replaceFirst(priorityMarker, "")
-        val inherited = stack.lastOrNull()?.entry?.tags ?: fileTags
-        val effective =
-            inherited -
-                exclusions(directives["NOINHERIT"], fileTags) -
-                stack.flatMap { it.excluded }.toSet() + own
+        val inherited = stack.lastOrNull()?.entry?.tags ?: inheritedFileTags
+        val effective = inherited - stack.flatMap { it.excluded }.toSet() + own
+        val matchTags =
+            if (excludedFileTags.isEmpty()) effective else effective - excludedFileTags + own
+        val filterTags =
+            if (matchTags.containsAll(enabledFileTags)) matchTags else matchTags + enabledFileTags
         val body = lines.subList(i + 1, until).joinToString("\n")
         val dates =
             (listOf(title) + content).flatMap { timestamp.findAll(it).mapNotNull(::stamp).toList() }
@@ -207,7 +238,7 @@ fun parseOrg(path: String, raw: String): Document {
                 level,
                 title,
                 body,
-                props["CATEGORY"] ?: stack.lastOrNull()?.entry?.category ?: cat,
+                props["CATEGORY"]?.ifBlank { null } ?: stack.lastOrNull()?.entry?.category ?: cat,
                 state,
                 priority,
                 effective,
@@ -218,6 +249,8 @@ fun parseOrg(path: String, raw: String): Document {
                     effective.any { it.equals("ARCHIVE", true) },
                 clocks,
                 cat,
+                matchTags,
+                filterTags,
             )
         entries += entry
         stack += Parent(entry, exclusions(props["NOINHERIT"], own))
