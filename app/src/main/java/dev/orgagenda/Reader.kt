@@ -10,11 +10,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -23,6 +28,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.orgagenda.core.*
 import java.time.ZoneId
 import kotlinx.coroutines.launch
@@ -74,7 +80,6 @@ internal fun Source(
     }
     val prefs = remember { context.getSharedPreferences("reader", 0) }
     var fontSize by remember { mutableIntStateOf(prefs.getInt("fontSize", 16)) }
-    var fontMenu by remember { mutableStateOf(false) }
     var outline by rememberSaveable { mutableStateOf(false) }
     var typeset by rememberSaveable { mutableStateOf(typesetOnOpen) }
     var htmlLine by rememberSaveable { mutableIntStateOf(line) }
@@ -115,64 +120,27 @@ internal fun Source(
             openWeb(context, target)
             return
         }
+        val html = repositoryHtmlLink(doc.path, target)
+        if (html != null) {
+            scope.launch { openRepositoryHtml(context, snapshot, html) }
+            return
+        }
         val image = imageAddress(doc.path, target)
         if (image != null && snapshot.files[image]?.kind == ItemKind.FILE) {
             open(Location(image, 1))
             return
         }
         val to = resolveOrgLink(snapshot.documents, doc, target)
-        if (to != null) open(to)
-        else Toast.makeText(context, "仓库中找不到链接目标或暂不支持该链接", Toast.LENGTH_SHORT).show()
-    }
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-    ) {
-        RepositoryMenuButton(browse)
-        TextButton(onClick = back) { Text("返回") }
-        Text(
-            doc.path,
-            Modifier.weight(1f),
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-        horizontalArrangement = Arrangement.End,
-    ) {
-        TextButton(
-            onClick = {
-                if (typeset) {
-                    val page = web
-                    if (page == null) returnToSource() else page.capture { returnToSource() }
-                } else {
-                    htmlLine =
-                        if (useFocus) focusLine
-                        else visible.getOrNull(state.firstVisibleItemIndex) ?: line
-                    htmlOffset = 0
-                    typeset = true
-                    modeChanged(true)
-                }
-            }
-        ) {
-            Text(if (typeset) "Org 原文" else "排版阅读")
+        if (to != null) {
+            open(to)
+            return
         }
-        TextButton(onClick = { outline = true }, enabled = headings.isNotEmpty()) { Text("目录") }
-        Box {
-            TextButton(onClick = { fontMenu = true }) { Text("字号") }
-            DropdownMenu(fontMenu, { fontMenu = false }) {
-                for (size in listOf(14, 16, 18, 20, 22, 24, 28)) DropdownMenuItem(
-                    text = { Text(size.toString() + " sp" + if (size == fontSize) " ✓" else "") },
-                    onClick = {
-                        fontSize = size
-                        prefs.edit().putInt("fontSize", size).apply()
-                        fontMenu = false
-                    },
-                )
-            }
+        val file = attachmentPath(doc.path, target)?.let(snapshot.files::get)
+        if (file?.kind == ItemKind.FILE) {
+            scope.launch { openAttachment(context, snapshot, file) }
+            return
         }
+        Toast.makeText(context, "仓库中找不到链接目标或暂不支持该链接", Toast.LENGTH_SHORT).show()
     }
     if (outline) {
         val current =
@@ -191,147 +159,264 @@ internal fun Source(
             if (index >= 0) scope.launch { state.scrollToItem(index) }
         }
     }
-    if (typeset) {
-        HorizontalDivider()
-        key(snapshot.revision, doc.path) {
-            TypesetReader(
-                snapshot,
-                doc,
-                fontSize,
-                htmlLine,
-                htmlOffset,
-                { n, o ->
-                    htmlLine = n
-                    htmlOffset = o
-                },
-                { web = it },
-                ::follow,
-            )
-        }
-        return
-    }
-    val tables = remember(doc) { readerTables(lines, blocks) }
-    val tableStyle = MaterialTheme.typography.bodyMedium.scaled(scale)
-    val displays = tables.map { tableDisplay(it, tableStyle, ::follow) }
-    val tableIndex =
-        remember(tables) {
-            buildMap {
-                tables.forEachIndexed { i, t -> t.rows.indices.forEach { put(t.first + it, i) } }
+    Box(Modifier.fillMaxSize()) {
+        if (typeset) {
+            key(snapshot.revision, doc.path) {
+                TypesetReader(
+                    snapshot,
+                    doc,
+                    fontSize,
+                    htmlLine,
+                    htmlOffset,
+                    { n, o ->
+                        htmlLine = n
+                        htmlOffset = o
+                    },
+                    { web = it },
+                    ::follow,
+                )
             }
-        }
-    HorizontalDivider()
-    LazyColumn(state = state, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
-        items(visible, key = { it }) { number ->
-            val block = byLine[number - 1]
-            val group = lists.groups[number]
-            val bullet = lists.bullets[number]
-            val heading = headings[number]
-            val continuation = lists.continuationDepth[number]
-            val depth = bullet?.depth ?: continuation?.minus(1) ?: 0
-            val indent = depth.coerceAtMost(5) * 12 + if (continuation != null) 24 else 0
-            Column(Modifier.fillMaxWidth().padding(start = indent.dp)) {
-                if (group != null) {
-                    FoldButton("列表 · " + group.count + " 项", number !in collapsedLists, scale) {
-                        collapsedLists = collapsedLists.toggled(number)
-                    }
-                }
-                val fold = block.metadata ?: block.blockName
-                if (number == block.first && fold != null) {
-                    FoldButton(
-                        fold + " · " + (block.last - block.first + 1) + " 行",
-                        number in expanded,
-                        scale,
-                    ) {
-                        expanded = expanded.toggled(number)
-                    }
-                }
-                val show =
-                    number !in collapsedLists &&
-                        (fold == null || block.first in expanded) &&
-                        !(block.blockName != null && number == block.first)
-                if (show) {
-                    val raw = lines[number - 1]
-                    val content =
-                        when {
-                            heading != null -> raw.trimStart('*').trimStart()
-                            bullet != null -> bullet.body
-                            continuation != null && fold == null && !block.literal ->
-                                raw.trimStart()
-                            else -> raw
+        } else {
+            val tables = remember(doc) { readerTables(lines, blocks) }
+            val tableStyle = MaterialTheme.typography.bodyMedium.scaled(scale)
+            val displays = tables.map { tableDisplay(it, tableStyle, ::follow) }
+            val tableIndex =
+                remember(tables) {
+                    buildMap {
+                        tables.forEachIndexed { i, t ->
+                            t.rows.indices.forEach { put(t.first + it, i) }
                         }
-                    val style =
-                        when {
-                            heading?.level == 1 -> MaterialTheme.typography.titleLarge
-                            heading != null -> MaterialTheme.typography.titleMedium
-                            block.metadata != null || block.literal ->
-                                MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            else -> MaterialTheme.typography.bodyLarge
-                        }.scaled(scale)
-                    val literal = block.literal || block.metadata != null
-                    val table = tableIndex[number]
-                    if (table != null) {
-                        OrgTableRow(
-                            displays[table],
-                            number - tables[table].first,
-                            tableStyle,
-                            number == focusLine,
-                        )
-                    } else if (bullet != null) {
-                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                            Text(
-                                bullet.prefix,
-                                Modifier.widthIn(min = 24.dp).padding(end = 6.dp),
-                                style = style,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Column(Modifier.weight(1f)) {
-                                bullet.term?.let {
-                                    ReadingText(
-                                        it,
-                                        style.copy(fontWeight = FontWeight.SemiBold),
-                                        snapshot = snapshot,
-                                        sourcePath = doc.path,
-                                        onLink = ::follow,
-                                    )
-                                }
-                                if (content.isNotEmpty())
-                                    ReadingText(
-                                        content,
-                                        style,
-                                        snapshot = snapshot,
-                                        sourcePath = doc.path,
-                                        onLink = ::follow,
-                                    )
+                    }
+                }
+            val columnWidth = with(LocalDensity.current) { (fontSize * 0.65f).sp.toDp() }
+            val maxIndent = LocalConfiguration.current.screenWidthDp.dp * 0.42f
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = state,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                items(visible, key = { it }) { number ->
+                    val block = byLine[number - 1]
+                    val group = lists.groups[number]
+                    val bullet = lists.bullets[number]
+                    val heading = headings[number]
+                    val continuation = lists.continuationColumns[number]
+                    val column = bullet?.column ?: continuation ?: 0
+                    val indent = (columnWidth * column).coerceAtMost(maxIndent)
+                    Column(Modifier.fillMaxWidth().padding(start = indent)) {
+                        if (group != null) {
+                            FoldButton(
+                                "列表 · " + group.count + " 项",
+                                number !in collapsedLists,
+                                scale,
+                            ) {
+                                collapsedLists = collapsedLists.toggled(number)
                             }
                         }
-                    } else if (content.isBlank()) Spacer(Modifier.height(10.dp))
-                    else {
-                        val format =
-                            if (block.literal)
-                                Modifier.fillMaxWidth()
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .padding(horizontal = 8.dp)
-                            else Modifier
-                        ReadingText(
-                            content,
-                            style,
-                            format.padding(
-                                top = if (heading == null) 1.dp else 12.dp,
-                                bottom = 2.dp,
-                            ),
-                            literal = literal,
-                            color =
-                                if (number == focusLine) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurface,
-                            snapshot = snapshot,
-                            sourcePath = doc.path,
-                            onLink = ::follow,
-                        )
+                        val fold = block.metadata ?: block.blockName
+                        if (number == block.first && fold != null) {
+                            FoldButton(
+                                fold + " · " + (block.last - block.first + 1) + " 行",
+                                number in expanded,
+                                scale,
+                            ) {
+                                expanded = expanded.toggled(number)
+                            }
+                        }
+                        val show =
+                            number !in collapsedLists &&
+                                (fold == null || block.first in expanded) &&
+                                !(block.blockName != null && number == block.first)
+                        if (show) {
+                            val raw = lists.blockText[number] ?: lines[number - 1]
+                            val content =
+                                when {
+                                    heading != null -> raw.trimStart('*').trimStart()
+                                    bullet != null -> bullet.body
+                                    continuation != null && fold == null && !block.literal ->
+                                        raw.trimStart()
+                                    else -> raw
+                                }
+                            val style =
+                                when {
+                                    heading?.level == 1 -> MaterialTheme.typography.titleLarge
+                                    heading != null -> MaterialTheme.typography.titleMedium
+                                    block.metadata != null || block.literal ->
+                                        MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    else -> MaterialTheme.typography.bodyLarge
+                                }.scaled(scale)
+                            val literal = block.literal || block.metadata != null
+                            val table = tableIndex[number]
+                            if (table != null) {
+                                OrgTableRow(
+                                    displays[table],
+                                    number - tables[table].first,
+                                    tableStyle,
+                                    number == focusLine,
+                                )
+                            } else if (bullet != null) {
+                                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                    Text(
+                                        bullet.prefix,
+                                        Modifier.width(
+                                            (columnWidth * (bullet.bodyColumn - bullet.column))
+                                                .coerceAtMost(maxIndent)
+                                        ),
+                                        style = style,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        bullet.term?.let {
+                                            ReadingText(
+                                                it,
+                                                style.copy(fontWeight = FontWeight.SemiBold),
+                                                snapshot = snapshot,
+                                                sourcePath = doc.path,
+                                                onLink = ::follow,
+                                            )
+                                        }
+                                        if (content.isNotEmpty())
+                                            ReadingText(
+                                                content,
+                                                style,
+                                                snapshot = snapshot,
+                                                sourcePath = doc.path,
+                                                onLink = ::follow,
+                                            )
+                                    }
+                                }
+                            } else if (content.isBlank()) Spacer(Modifier.height(10.dp))
+                            else {
+                                val format =
+                                    if (block.literal)
+                                        Modifier.fillMaxWidth()
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .padding(horizontal = 8.dp)
+                                    else Modifier
+                                ReadingText(
+                                    content,
+                                    style,
+                                    format.padding(
+                                        top = if (heading == null) 1.dp else 12.dp,
+                                        bottom = 2.dp,
+                                    ),
+                                    literal = literal,
+                                    color =
+                                        if (number == focusLine) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurface,
+                                    snapshot = snapshot,
+                                    sourcePath = doc.path,
+                                    onLink = ::follow,
+                                )
+                            }
+                            if (heading != null) CalendarAction(heading)
+                        }
                     }
-                    if (heading != null) CalendarAction(heading)
                 }
+            }
+        }
+        ReaderTools(
+            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
+            path = doc.path,
+            typeset = typeset,
+            fontSize = fontSize,
+            hasHeadings = headings.isNotEmpty(),
+            browse = browse,
+            back = back,
+            showOutline = { outline = true },
+            changeFont = { size ->
+                fontSize = size
+                prefs.edit().putInt("fontSize", size).apply()
+            },
+            switchMode = {
+                if (typeset) {
+                    val page = web
+                    if (page == null) returnToSource() else page.capture { returnToSource() }
+                } else {
+                    htmlLine =
+                        if (useFocus) focusLine
+                        else visible.getOrNull(state.firstVisibleItemIndex) ?: line
+                    htmlOffset = 0
+                    typeset = true
+                    modeChanged(true)
+                }
+            },
+            openBrowser = {
+                val launchBrowser: () -> Unit = {
+                    scope.launch {
+                        openTypesetInBrowser(context, snapshot, doc, htmlLine, htmlOffset)
+                    }
+                }
+                web?.capture(launchBrowser) ?: launchBrowser()
+            },
+        )
+    }
+}
+
+@Composable
+private fun ReaderTools(
+    modifier: Modifier,
+    path: String,
+    typeset: Boolean,
+    fontSize: Int,
+    hasHeadings: Boolean,
+    browse: () -> Unit,
+    back: () -> Unit,
+    showOutline: () -> Unit,
+    changeFont: (Int) -> Unit,
+    switchMode: () -> Unit,
+    openBrowser: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    var chooseFont by remember { mutableStateOf(false) }
+    fun runAction(action: () -> Unit) {
+        menuOpen = false
+        action()
+    }
+    Box(modifier) {
+        FilledTonalIconButton(
+            onClick = {
+                chooseFont = false
+                menuOpen = true
+            }
+        ) {
+            Icon(Icons.Default.MoreVert, contentDescription = "阅读工具")
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            if (chooseFont) {
+                for (size in listOf(14, 16, 18, 20, 22, 24, 28)) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(size.toString() + " sp" + if (size == fontSize) " ✓" else "")
+                        },
+                        onClick = { runAction { changeFont(size) } },
+                    )
+                }
+            } else {
+                Text(
+                    path,
+                    Modifier.widthIn(max = 260.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text("仓库目录") }, onClick = { runAction(browse) })
+                DropdownMenuItem(
+                    text = { Text("文档目录") },
+                    enabled = hasHeadings,
+                    onClick = { runAction(showOutline) },
+                )
+                DropdownMenuItem(text = { Text("字号") }, onClick = { chooseFont = true })
+                DropdownMenuItem(
+                    text = { Text(if (typeset) "Org 原文" else "排版阅读") },
+                    onClick = { runAction(switchMode) },
+                )
+                if (typeset)
+                    DropdownMenuItem(text = { Text("浏览器打开") }, onClick = { runAction(openBrowser) })
+                DropdownMenuItem(text = { Text("返回") }, onClick = { runAction(back) })
             }
         }
     }

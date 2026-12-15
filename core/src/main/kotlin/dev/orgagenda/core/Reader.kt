@@ -105,12 +105,32 @@ private fun documentProperty(doc: Document, key: String, value: String): Int? {
     return null
 }
 
+private fun headingLine(doc: Document, title: String): Int? =
+    doc.entries.firstOrNull { it.level > 0 && it.title == title }?.line
+
+private fun anchorLine(doc: Document, anchor: String, fallback: () -> Int?): Int? =
+    when {
+        anchor.startsWith('#') -> documentProperty(doc, "CUSTOM_ID", anchor.drop(1))
+        anchor.startsWith('*') -> headingLine(doc, anchor.trimStart('*').trim())
+        anchor.toIntOrNull() != null ->
+            anchor.toInt().takeIf { it in 1..doc.raw.lineSequence().count() }
+        else -> doc.targets[anchor.removeSurrounding("<<", ">>")] ?: fallback()
+    }
+
 fun resolveOrgLink(docs: List<Document>, source: Document, target: String): Location? {
     if (target.startsWith("id:", true)) {
-        val id = target.substringAfter(':')
-        return docs.firstNotNullOfOrNull { doc ->
-            documentProperty(doc, "ID", id)?.let { Location(doc.path, it) }
+        val spec = target.substringAfter(':')
+        val id = spec.substringBefore("::")
+        if (id.isEmpty()) return null
+        val anchor = decoded(spec.substringAfter("::", ""))
+        for (doc in docs) {
+            val owner = documentProperty(doc, "ID", id) ?: continue
+            val line =
+                if (anchor.isEmpty()) owner
+                else anchorLine(doc, anchor) { headingLine(doc, anchor) }
+            return line?.let { Location(doc.path, it) }
         }
+        return null
     }
     val fileLink = target.startsWith("file:", true)
     val spec = if (fileLink) target.substringAfter(':') else target
@@ -124,33 +144,22 @@ fun resolveOrgLink(docs: List<Document>, source: Document, target: String): Loca
                 source.targets[path.removeSurrounding("<<", ">>")]?.let {
                     return Location(source.path, it)
                 }
-                source.entries
-                    .firstOrNull { it.level > 0 && it.title == spec }
-                    ?.let {
-                        return Location(source.path, it.line)
-                    }
+                headingLine(source, spec)?.let {
+                    return Location(source.path, it)
+                }
             }
             val resolved = repositoryPath(source.path, path) ?: return null
             docs.firstOrNull { it.path == resolved } ?: return null
         }
     val line =
-        when {
-            anchor.isEmpty() -> 1
-            anchor.startsWith('#') -> documentProperty(doc, "CUSTOM_ID", anchor.drop(1))
-            anchor.startsWith('*') ->
-                doc.entries
-                    .firstOrNull { it.level > 0 && it.title == anchor.trimStart('*').trim() }
-                    ?.line
-            anchor.toIntOrNull() != null ->
-                anchor.toInt().takeIf { it in 1..doc.raw.lineSequence().count() }
-            anchor.removeSurrounding("<<", ">>") in doc.targets ->
-                doc.targets[anchor.removeSurrounding("<<", ">>")]
-            else ->
+        if (anchor.isEmpty()) 1
+        else
+            anchorLine(doc, anchor) {
                 doc.raw
                     .lineSequence()
                     .indexOfFirst { it.contains(anchor) }
                     .takeIf { it >= 0 }
                     ?.plus(1)
-        }
+            }
     return line?.let { Location(doc.path, it) }
 }

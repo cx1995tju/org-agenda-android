@@ -34,6 +34,37 @@ fun imageAddress(sourcePath: String, target: String): String? {
     return repositoryPath(sourcePath, path)
 }
 
+data class RepositoryHtmlLink(
+    val path: String,
+    val query: String? = null,
+    val fragment: String? = null,
+)
+
+fun isHtmlPath(path: String): Boolean =
+    path.endsWith(".html", ignoreCase = true) || path.endsWith(".htm", ignoreCase = true)
+
+fun repositoryHtmlLink(sourcePath: String, target: String): RepositoryHtmlLink? {
+    val spec = if (target.startsWith("file:", true)) target.substringAfter(':') else target
+    val beforeFragment = spec.substringBefore('#')
+    val file = decoded(beforeFragment.substringBefore('?'))
+    if (!isHtmlPath(file) || "::" in file) return null
+    val path = repositoryPath(sourcePath, file) ?: return null
+    return RepositoryHtmlLink(
+        path,
+        beforeFragment.substringAfter('?', "").ifEmpty { null },
+        spec.substringAfter('#', "").ifEmpty { null },
+    )
+}
+
+/** Resolve a plain Org file link relative to the document in the Git snapshot. */
+fun attachmentPath(sourcePath: String, target: String): String? {
+    val fileLink = target.startsWith("file:", true)
+    if (!fileLink && (target.startsWith('#') || target.startsWith('*'))) return null
+    val path = decoded(if (fileLink) target.substringAfter(':') else target)
+    if (path.isBlank() || "::" in path) return null
+    return repositoryPath(sourcePath, path)
+}
+
 internal fun repositoryPath(sourcePath: String, path: String): String? {
     if (
         path.startsWith('~') ||

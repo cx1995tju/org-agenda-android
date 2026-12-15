@@ -30,12 +30,14 @@ import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.ObjectId
 
-internal fun openWeb(context: Context, address: String) {
+internal fun openWeb(context: Context, address: String, chooserTitle: String? = null) {
     val uri = webUri(address) ?: return
     try {
-        context.startActivity(
+        val view =
             Intent(Intent.ACTION_VIEW, Uri.parse(uri.toString()).normalizeScheme())
                 .addCategory(Intent.CATEGORY_BROWSABLE)
+        context.startActivity(
+            if (chooserTitle == null) view else Intent.createChooser(view, chooserTitle)
         )
     } catch (_: ActivityNotFoundException) {
         Toast.makeText(context, "没有可打开此网址的浏览器", Toast.LENGTH_SHORT).show()

@@ -1,21 +1,29 @@
 package dev.orgagenda.core
 
-data class ListBullet(val prefix: String, val body: String, val term: String?, val depth: Int)
+data class ListBullet(
+    val prefix: String,
+    val body: String,
+    val term: String?,
+    val depth: Int,
+    val column: Int,
+    val bodyColumn: Int,
+)
 
 data class ListGroup(val first: Int, val last: Int, val count: Int, val depth: Int)
 
 data class ReaderLists(
     val bullets: Map<Int, ListBullet>,
     val groups: Map<Int, ListGroup>,
-    val continuationDepth: Map<Int, Int>,
+    val continuationColumns: Map<Int, Int>,
+    val blockText: Map<Int, String>,
 )
 
-private val bullet = Regex("""^([ \t]*)([-+*]|\d+[.)])(?:[ \t]+(.*)|$)""")
+private val bullet = Regex("""^([ \t]*)([-+*]|\d+[.)])(?:([ \t]+)(.*)|$)""")
 private val check = Regex("""^\[([ xX-])]($|\s+)(.*)""")
 private val descriptionSeparator = Regex("""\s+::(?:\s+|$)""")
 
-private fun indentation(line: String): Int {
-    var column = 0
+private fun indentation(line: String, start: Int = 0): Int {
+    var column = start
     for (ch in line) when (ch) {
         ' ' -> column++
         '\t' -> column += 8 - column % 8
@@ -31,11 +39,13 @@ fun readerLists(lines: List<String>, blocks: List<ReaderBlock>): ReaderLists {
         val ordered: Boolean,
         var last: Int,
         var count: Int = 0,
+        var bodyColumn: Int = 0,
     )
     val stack = mutableListOf<Open>()
     val bullets = mutableMapOf<Int, ListBullet>()
     val groups = mutableMapOf<Int, ListGroup>()
     val continuation = mutableMapOf<Int, Int>()
+    val blockText = mutableMapOf<Int, String>()
     fun finish() {
         val group = stack.removeAt(stack.lastIndex)
         groups[group.first] = ListGroup(group.first, group.last, group.count, stack.size)
@@ -66,7 +76,10 @@ fun readerLists(lines: List<String>, blocks: List<ReaderBlock>): ReaderLists {
                 stack.add(Open(number, indent, ordered, number))
             val group = stack.last()
             group.count++
-            var text = item.groupValues[3]
+            // Nest according to the original whitespace, but align to the displayed parent.
+            val column = stack.getOrNull(stack.lastIndex - 1)?.bodyColumn ?: 0
+            val spacing = item.groupValues[3].ifEmpty { " " }
+            var text = item.groupValues[4]
             val checkbox = check.matchEntire(text)
             val prefix =
                 when (checkbox?.groupValues?.get(1)) {
@@ -80,21 +93,33 @@ fun readerLists(lines: List<String>, blocks: List<ReaderBlock>): ReaderLists {
             val sep = if (ordered) null else descriptionSeparator.find(text)
             val term = sep?.let { text.take(it.range.first) }
             if (sep != null) text = text.drop(sep.range.last + 1)
+            val displayed = if (ordered && checkbox != null) "$marker $prefix" else prefix
+            group.bodyColumn =
+                maxOf(indentation(spacing, column + marker.length), column + displayed.length + 1)
             bullets[number] =
-                ListBullet(
-                    if (ordered && checkbox != null) "$marker $prefix" else prefix,
-                    text,
-                    term,
-                    stack.lastIndex,
-                )
+                ListBullet(displayed, text, term, stack.lastIndex, column, group.bodyColumn)
         } else {
             while (stack.isNotEmpty() && stack.last().indent >= indent) finish()
-            if (stack.isNotEmpty()) for (n in block.first..block.last) continuation[n] = stack.size
+            if (stack.isNotEmpty()) {
+                for (n in block.first..block.last) continuation[n] = stack.last().bodyColumn
+                if (block.blockName != null) {
+                    val body = block.first + 1 until block.last
+                    val margin =
+                        body
+                            .filter { lines[it - 1].isNotBlank() }
+                            .minOfOrNull { indentation(lines[it - 1]) } ?: 0
+                    for (n in body) {
+                        val raw = lines[n - 1]
+                        val relative = (indentation(raw) - margin).coerceAtLeast(0)
+                        blockText[n] = " ".repeat(relative) + raw.trimStart(' ', '\t')
+                    }
+                }
+            }
         }
         stack.forEach { it.last = block.last }
     }
     while (stack.isNotEmpty()) finish()
-    return ReaderLists(bullets, groups, continuation)
+    return ReaderLists(bullets, groups, continuation, blockText)
 }
 
 /** Stable source line numbers are shared by folds, links, and the table of contents. */

@@ -4,7 +4,9 @@ main { max-width: 48rem; margin: auto; padding: .6rem 1rem 35vh; overflow-wrap: 
 h1, h2, h3, h4, h5, h6 { line-height: 1.3; margin: 1.2em 0 .4em; }
 h1 { font-size: 1.65em; } h2 { font-size: 1.4em; }
 .gap { height: .65em; }
-.bullet { padding-inline-start: .4em; }
+.bullet { display: flex; }
+.bullet > span { flex: none; }
+.bullet > div { min-width: 0; }
 details { margin: .5em 0; padding: .4em .65em; border-inline-start: 2px solid #aaa; }
 summary { cursor: pointer; }
 code, pre { font-family: monospace; background: #eeeef2; }
@@ -20,3 +22,6 @@ a { color: #385bb5; }
   body { color: #e5e5ea; background: #18181a; }
   code, pre { background: #303035; } a { color: #a9c6ff; }
 }
+.org-diagram { margin: .8em 0; }
+.diagram-output svg { display: block; margin-inline: auto; }
+.diagram-stage { position: fixed; inset: 0 0 auto; overflow: hidden; visibility: hidden; pointer-events: none; }

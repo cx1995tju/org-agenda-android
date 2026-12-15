@@ -50,7 +50,7 @@ class ReadingLayoutTest {
         assertEquals("2) ☐", lists.bullets[5]?.prefix)
         assertEquals("Term", lists.bullets[6]?.term)
         assertEquals("meaning", lists.bullets[6]?.body)
-        assertEquals(1, lists.continuationDepth[3])
+        assertEquals(2, lists.continuationColumns[3])
         assertNull(lists.bullets[9])
         assertEquals(
             listOf(1, 2, 7, 8, 11),
@@ -98,5 +98,53 @@ class ReadingLayoutTest {
         val lists = readerLists(lines, readerBlocks(lines))
         assertEquals(listOf(1, 4, 5), lists.groups.keys.sorted())
         assertNull(lists.bullets[6])
+    }
+
+    @Test
+    fun deepListColumnsPreserveOriginalNestingAndBlockMargins() {
+        val lines =
+            listOf(
+                "*** Heading",
+                "- first",
+                "\t10. second",
+                "\t\t+ third",
+                "\t\t\t- fourth",
+                "\t\t\t  continued",
+                "\t\t\t  #+begin_example",
+                "\t\t\t  code",
+                "\t\t\t    nested",
+                "\t\t\t  #+end_example",
+                "\t\t+ sibling",
+                "\t11. sibling",
+                "- last",
+            )
+        val blocks = readerBlocks(lines)
+        val lists = readerLists(lines, blocks)
+        assertEquals(listOf(0, 2, 6, 8, 6, 2, 0), lists.bullets.values.map { it.column })
+        assertEquals(listOf(10, 10, 10, 10, 10), (6..10).map { lists.continuationColumns[it] })
+        assertEquals("code", lists.blockText[8])
+        assertEquals("  nested", lists.blockText[9])
+        assertEquals(listOf(1, 2, 3, 13), visibleReaderLines(blocks, lists, emptySet(), setOf(3)))
+        val doc = parseOrg("list.org", lines.joinToString("\n"))
+        val html = readerHtml(doc)
+        assertContains(html, """data-line="6" style="margin-inline-start:min(6.5rem,42%)" """)
+        assertContains(html, """<pre data-line="9">  nested</pre>""")
+        assertEquals(html, readerHtml(doc))
+    }
+
+    @Test
+    fun spacingAfterBulletUsesNextTabStop() {
+        val lines =
+            listOf(
+                "  - first",
+                "    -\tsecond",
+                "          - third",
+                "             - fourth",
+                "                 continued",
+                "          - sibling",
+            )
+        val lists = readerLists(lines, readerBlocks(lines))
+        assertEquals(listOf(0, 2, 8, 10, 8), lists.bullets.values.map { it.column })
+        assertEquals(12, lists.continuationColumns[5])
     }
 }

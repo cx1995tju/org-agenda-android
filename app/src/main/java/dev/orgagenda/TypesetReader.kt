@@ -90,6 +90,7 @@ private class ReaderClient(
         if (url.scheme != "https") return missing()
         val path = url.path.orEmpty()
         return try {
+            val assetMime = readerAssetMime(path)
             when {
                 path == "/document" && request.isForMainFrame ->
                     response("text/html", html.inputStream())
@@ -105,21 +106,7 @@ private class ReaderClient(
                         openBlob(snapshot.gitDir, file.id),
                     )
                 }
-                path in
-                    setOf(
-                        "/reader.js",
-                        "/reader.css",
-                        "/katex/katex.min.js",
-                        "/katex/katex.min.css",
-                    ) || fontPath.matches(path) -> {
-                    val mime =
-                        when (path.substringAfterLast('.')) {
-                            "css" -> "text/css"
-                            "js" -> "application/javascript"
-                            else -> "font/woff2"
-                        }
-                    response(mime, context.assets.open(path.drop(1)))
-                }
+                assetMime != null -> response(assetMime, context.assets.open(path.drop(1)))
                 else -> missing()
             }
         } catch (_: java.io.IOException) {
@@ -138,11 +125,19 @@ private class ReaderClient(
             null,
         )
     }
-
-    private companion object {
-        val fontPath = Regex("""/katex/fonts/[A-Za-z0-9_-]+\.woff2""")
-    }
 }
+
+private val fontPath = Regex("""/katex/fonts/[A-Za-z0-9_-]+\.woff2""")
+
+internal fun readerAssetMime(path: String): String? =
+    when (path) {
+        "/reader.js",
+        "/katex/katex.min.js",
+        "/mermaid/mermaid.min.js" -> "application/javascript"
+        "/reader.css",
+        "/katex/katex.min.css" -> "text/css"
+        else -> if (fontPath.matches(path)) "font/woff2" else null
+    }
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable

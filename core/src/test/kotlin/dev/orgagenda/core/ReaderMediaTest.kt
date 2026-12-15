@@ -28,6 +28,55 @@ class ReaderMediaTest {
     }
 
     @Test
+    fun htmlLinksResolveFromTheContainingDocument() {
+        val source = "notes/design.org"
+        val bullet = "- [[./wqe-layout.exc.html][wqe layout]]"
+        val lines = listOf(bullet)
+        val body = readerLists(lines, readerBlocks(lines)).bullets.getValue(1).body
+        val link = inlineMarkup(body).single()
+        assertEquals("wqe layout", link.text)
+        assertEquals(
+            RepositoryHtmlLink("notes/wqe-layout.exc.html"),
+            repositoryHtmlLink(source, requireNotNull(link.target)),
+        )
+        assertEquals(
+            RepositoryHtmlLink("图/a+b c.HTM", "v=1", "layout"),
+            repositoryHtmlLink(source, "file:../图/a+b%20c.HTM?v=1#layout"),
+        )
+        for (target in
+            listOf(
+                "../../out.html",
+                "file://example.org/out.html",
+                "https://example.org/a.html",
+                "id:layout.html",
+                "doc.org",
+                "file:doc.org::layout.html",
+            )) {
+            assertNull(repositoryHtmlLink(source, target), target)
+        }
+    }
+
+    @Test
+    fun attachmentPathsHandleEncodedNamesAndStayWithinRepository() {
+        val source = "notes/projects/index.org"
+        val link = inlineMarkup("[[file:../资料/A+B%20C.PDF][说明]]").single()
+        assertEquals("notes/资料/A+B C.PDF", attachmentPath(source, requireNotNull(link.target)))
+        assertEquals("notes/projects/media/clip.mp4", attachmentPath(source, "./media/clip.mp4"))
+        assertEquals("a.xlsx", attachmentPath(source, "/a.xlsx"))
+        for (target in
+            listOf(
+                "../../../secret.pdf",
+                "content://docs/x.pdf",
+                "file://server/a.zip",
+                "id:important.pdf",
+                "file:a.org::plan",
+                "#note",
+            )) {
+            assertNull(attachmentPath(source, target), target)
+        }
+    }
+
+    @Test
     fun targetsPreferDefinitionsAndIgnoreLiteralText() {
         val source =
             parseOrg(

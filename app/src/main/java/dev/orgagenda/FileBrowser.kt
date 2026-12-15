@@ -16,15 +16,19 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import dev.orgagenda.core.RepositoryHtmlLink
+import dev.orgagenda.core.isHtmlPath
 import dev.orgagenda.core.isImagePath
 import dev.orgagenda.core.searchFilePaths
 import java.nio.ByteBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -207,6 +211,21 @@ private fun FileHeader(path: String, back: () -> Unit, browse: () -> Unit) {
 @Composable
 internal fun FilePreview(snapshot: Snapshot, item: RepoItem, back: () -> Unit, browse: () -> Unit) {
     FileHeader(item.path, back, browse)
+    if (item.kind == ItemKind.FILE) {
+        val html = isHtmlPath(item.path)
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        TextButton(
+            onClick = {
+                scope.launch {
+                    if (html) openRepositoryHtml(context, snapshot, RepositoryHtmlLink(item.path))
+                    else openAttachment(context, snapshot, item)
+                }
+            }
+        ) {
+            Text(if (html) "用浏览器打开" else "选择应用打开")
+        }
+    }
     if (item.kind == ItemKind.SUBMODULE) {
         Text("Git 子模块 · " + item.id, Modifier.padding(16.dp))
     } else if (item.kind == ItemKind.FILE && isImagePath(item.path)) {

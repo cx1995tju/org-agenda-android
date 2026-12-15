@@ -57,6 +57,45 @@ class ReaderTest {
     }
 
     @Test
+    fun idLinkResolvesTheSuffixInTheIdentifiedDocument() {
+        val id = "CE38BE0A-9B1B-4B7B-A5D4-6BD7A7B6B4E9"
+        val link = "[[id:$id::DS][DS]]"
+        val source = parseOrg("start.org", "* Start\n<<DS>> <<only-here>>\n$link")
+        val destination =
+            parseOrg(
+                "nested/notes.org",
+                """
+            :PROPERTIES:
+            :ID: $id
+            :END:
+            * DS
+            Earlier mention of DS.
+            * NEXT Data Structures
+            :PROPERTIES:
+            :ID: heading-id
+            :CUSTOM_ID: course
+            :END:
+            Text <<DS>>.
+        """
+                    .trimIndent(),
+            )
+        val docs = listOf(source, destination)
+        fun at(target: String) = resolveOrgLink(docs, source, target)
+        val run = inlineMarkup(link).single()
+        assertEquals("DS", run.text)
+        assertEquals(Location(destination.path, 11), at(requireNotNull(run.target)))
+        assertEquals(Location(destination.path, 11), at("id:heading-id::DS"))
+        assertEquals(Location(destination.path, 6), at("id:$id::Data%20Structures"))
+        assertEquals(Location(destination.path, 4), at("id:$id::*DS"))
+        assertEquals(Location(destination.path, 6), at("id:$id::#course"))
+        assertEquals(Location(destination.path, 1), at("id:$id"))
+        assertEquals(Location(destination.path, 6), at("id:heading-id"))
+        assertNull(at("id:missing::DS"))
+        assertNull(at("id:$id::only-here"))
+        assertNull(at("id:$id::Earlier mention"))
+    }
+
+    @Test
     fun calendarPlanningAndTimeRanges() {
         val zone = ZoneId.of("Asia/Shanghai")
         val e =

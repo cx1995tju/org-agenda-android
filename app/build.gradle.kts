@@ -23,6 +23,7 @@ android {
 }
 dependencies {
     implementation(project(":core"))
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-svg:2.7.0")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
@@ -50,3 +51,18 @@ val prepareKatex by tasks.registering(Sync::class) {
 }
 android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/mathAssets"))
 tasks.named("preBuild") { dependsOn(prepareKatex) }
+
+val mermaidVersion = "12.3.0"
+val mermaidAssets by configurations.creating { isTransitive = false }
+dependencies.add(mermaidAssets.name, "org.webjars.npm:mermaid:$mermaidVersion")
+val prepareMermaid by tasks.registering(Sync::class) {
+    from(mermaidAssets.elements.map { zipTree(it.single().asFile) }) {
+        val root = "META-INF/resources/webjars/mermaid/$mermaidVersion/"
+        include(root + "dist/mermaid.min.js", root + "dist/mermaid.min.js.LICENSE.txt", root + "LICENSE*")
+        eachFile { path = path.removePrefix(root).removePrefix("dist/") }
+        includeEmptyDirs = false
+    }
+    into(layout.buildDirectory.dir("generated/diagramAssets/mermaid"))
+}
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/diagramAssets"))
+tasks.named("preBuild") { dependsOn(prepareMermaid) }

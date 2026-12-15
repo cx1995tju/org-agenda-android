@@ -7,10 +7,18 @@ private fun escapeHtml(text: String) =
 
 private fun query(text: String) = URLEncoder.encode(text, "UTF-8").replace("+", "%20")
 
+private val mermaidBegin =
+    Regex("""^\s*#\+begin_(?:src\s+mermaid|mermaid)(?:\s+.*)?$""", RegexOption.IGNORE_CASE)
+
 private val htmlMarks =
     mapOf('*' to "strong", '/' to "em", '+' to "del", '_' to "u", '~' to "code", '=' to "code")
 
-private fun htmlInline(text: String, path: String): String = buildString {
+private fun htmlInline(
+    text: String,
+    path: String,
+    resourceRoot: String,
+    linkUrl: (String) -> String,
+): String = buildString {
     for (run in inlineMarkup(text, math = true)) {
         val formula = run.formula
         var content = escapeHtml(run.text)
@@ -27,10 +35,12 @@ private fun htmlInline(text: String, path: String): String = buildString {
         if (link != null) {
             val img = imageAddress(path, link)
             if (img != null) {
-                val src = if (webUri(img) != null) escapeHtml(img) else "/image?path=" + query(img)
+                val src =
+                    if (webUri(img) != null) escapeHtml(img)
+                    else resourceRoot + "image?path=" + query(img)
                 content = "<img src=\"$src\" alt=\"" + escapeHtml(run.text) + "\">"
             }
-            content = "<a href=\"/follow?target=" + query(link) + "\">$content</a>"
+            content = "<a href=\"" + escapeHtml(linkUrl(link)) + "\">$content</a>"
         }
         append(content)
     }
@@ -39,17 +49,31 @@ private fun htmlInline(text: String, path: String): String = buildString {
 /**
  * HTML is generated from parsed Org text. Only the packaged renderer supplies executable content.
  */
-fun readerHtml(doc: Document): String = buildString {
+fun readerHtml(
+    doc: Document,
+    resourceRoot: String = "/",
+    linkUrl: (String) -> String = { "/follow?target=" + query(it) },
+): String = buildString {
     val lines = doc.raw.lines()
     val blocks = readerBlocks(lines)
     val byFirst = blocks.associateBy { it.first }
+    val diagrams =
+        blocks
+            .filter { it.blockName != null && mermaidBegin.matches(lines[it.first - 1]) }
+            .mapTo(mutableSetOf()) { it.first }
+    val diagramScript =
+        if (diagrams.isEmpty()) ""
+        else """<script defer src="${resourceRoot}mermaid/mermaid.min.js"></script>"""
     val tables = readerTables(lines, blocks).associateBy { it.first }
     val lists = readerLists(lines, blocks)
     val headings = doc.entries.filter { it.level > 0 }.associateBy { it.line }
-    fun inline(text: String) = htmlInline(text, doc.path)
+    fun inline(text: String) = htmlInline(text, doc.path, resourceRoot, linkUrl)
     fun line(n: Int) = "data-line=\"$n\""
+    fun indent(column: Int?) =
+        if (column == null || column == 0) ""
+        else """ style="margin-inline-start:min(${column * 0.65}rem,42%)" """
     fun table(t: ReaderTable) {
-        append("<div class=\"wide\"><table>")
+        append("<div class=\"wide\"" + indent(lists.continuationColumns[t.first]) + "><table>")
         val header = t.rows.indexOfFirst { it.separator }
         for ((i, row) in t.rows.withIndex()) {
             if (row.separator) continue
@@ -65,13 +89,15 @@ fun readerHtml(doc: Document): String = buildString {
 <!doctype html>
 <html lang="zh"><head>
 <meta charset="utf-8">
+<title>${escapeHtml(doc.path)}</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: http:; base-uri 'none'; form-action 'none'">
-<link rel="stylesheet" href="/katex/katex.min.css">
-<link rel="stylesheet" href="/reader.css">
-<script defer src="/katex/katex.min.js"></script>
-<script defer src="/reader.js"></script>
+<link rel="stylesheet" href="${resourceRoot}katex/katex.min.css">
+<link rel="stylesheet" href="${resourceRoot}reader.css">
+<script defer src="${resourceRoot}katex/katex.min.js"></script>
+$diagramScript
+<script defer src="${resourceRoot}reader.js"></script>
 </head><body><main>
 """
     )
@@ -83,8 +109,33 @@ fun readerHtml(doc: Document): String = buildString {
         val heading = headings[n]
         val bullet = lists.bullets[n]
         val t = tables[n]
+        val continuation = lists.continuationColumns[n]
+        if (block != null && n in diagrams) {
+            append(
+                "<figure class=\"org-diagram\" " +
+                    line(n) +
+                    indent(continuation) +
+                    "><div class=\"diagram-output wide\"></div>"
+            )
+            append("<details><summary>Mermaid 源码</summary><pre><code>")
+            for (row in n + 1 until block.last) {
+                if (row > n + 1) append('\n')
+                append("<span " + line(row) + ">" + escapeHtml(lines[row - 1]) + "</span>")
+            }
+            append("</code></pre></details></figure>")
+            n = block.last + 1
+            continue
+        }
         if (block != null && (fold != null || block.literal)) {
-            append("<details><summary " + line(n) + ">" + escapeHtml(fold ?: "原文") + "</summary>")
+            append(
+                "<details" +
+                    indent(continuation) +
+                    "><summary " +
+                    line(n) +
+                    ">" +
+                    escapeHtml(fold ?: "原文") +
+                    "</summary>"
+            )
             var j = if (block.metadata != null || fold == null) n else n + 1
             val last = if (block.blockName != null) block.last - 1 else block.last
             while (j <= last) {
@@ -95,7 +146,7 @@ fun readerHtml(doc: Document): String = buildString {
                     continue
                 }
                 val attr = if (j == n) "" else line(j)
-                val content = lines[j - 1]
+                val content = lists.blockText[j] ?: lines[j - 1]
                 if (block.literal || block.metadata != null)
                     append("<pre $attr>" + escapeHtml(content) + "</pre>")
                 else append("<div $attr>" + inline(content) + "</div>")
@@ -116,16 +167,13 @@ fun readerHtml(doc: Document): String = buildString {
                 "<h$level " + line(n) + ">" + inline(raw.trimStart('*').trimStart()) + "</h$level>"
             )
         } else if (bullet != null) {
+            val width = (bullet.bodyColumn - bullet.column) * 0.65
             append(
-                "<div class=\"bullet\" " +
-                    line(n) +
-                    " style=\"margin-inline-start:" +
-                    bullet.depth.coerceAtMost(6) +
-                    "em\">"
+                """<div class="bullet" ${line(n)}${indent(bullet.column)}><span style="width:min(${width}rem,42%)">"""
             )
-            append(escapeHtml(bullet.prefix) + " ")
+            append(escapeHtml(bullet.prefix) + "</span><div>")
             bullet.term?.let { append("<strong>" + inline(it) + "</strong> ") }
-            append(inline(bullet.body) + "</div>")
+            append(inline(bullet.body) + "</div></div>")
         } else if (raw.isBlank()) append("<div class=\"gap\" " + line(n) + "></div>")
         else {
             val start = n
@@ -154,7 +202,16 @@ fun readerHtml(doc: Document): String = buildString {
                     }
                 }
             }
-            append("<span " + line(start) + ">" + inline(text) + "</span>\n")
+            if (continuation != null)
+                append(
+                    "<div " +
+                        line(start) +
+                        indent(continuation) +
+                        ">" +
+                        inline(text.trimStart()) +
+                        "</div>"
+                )
+            else append("<span " + line(start) + ">" + inline(text) + "</span>\n")
         }
         n++
     }
